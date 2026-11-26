@@ -14,7 +14,7 @@ const { parseUnified, DIFF_ROWS_SHOWN } = await import('../js/panes/changes.js')
 const { reviewPrompt } = await import('../js/panes/review.js');
 const { clampWidth } = await import('../js/workspace.js');
 const { chatCount } = await import('../js/projects.js');
-const { elapsed } = await import('../js/panes/tasks.js');
+const { elapsed, workflowHtml } = await import('../js/panes/tasks.js');
 
 test('row keys: ↑ ↓ stop at the ends, Home and End jump, other keys do not move', () => {
   assert.equal(nextRow(0, 4, 'ArrowDown'), 1);
@@ -85,6 +85,23 @@ test('task times are in the UI language ("sn." and "dk." in Turkish, not "s" and
   assert.equal(elapsed(0, 184_000), '3 dk. 4 sn.');
   assert.equal(elapsed(0, 7_500_000), '2 sa. 5 dk.');
   setLanguage('en');
+});
+
+test('a workflow is drawn as folding phases, each a table of its agents', () => {
+  setLanguage('en');
+  const html = workflowHtml({ id: 'w1', phases: [{ title: 'Review' }, { title: 'Verify' }], agents: [
+    { label: 'review:<a>', phase: 'Review', state: 'done', model: 'claude-opus-5-5', tokens: 184_400, duration_ms: 357_000, result: 'ok' },
+    { label: 'review:b', phase: 'Review', state: 'running', tokens: 950, last_tool: 'Read' },
+    { label: 'loose', state: 'error', error: 'boom' },
+  ] });
+  assert.match(html, /Review<\/span><span class="wf-count">1\/2</, 'ended of all, per phase');
+  assert.match(html, /review:&lt;a&gt;<\/span> <span class="wf-model">opus-5-5</, 'labels are escaped');
+  assert.match(html, />184\.4K<\/td><td class="num">5 min 57 sec</);
+  assert.match(html, />950<\/td><td class="num"><\/td>/, 'no time while it runs');
+  assert.match(html, /Verify<\/span><\/button><\/section>/, 'a phase with no agents yet has no table');
+  assert.match(html, /class="wf-error">boom</, 'an agent with no phase is listed too, with why it failed');
+  assert.equal(workflowHtml({ id: 'w2', description: 'starting' }), '<div class="wf-empty">starting</div>');
+  assert.equal(workflowHtml({ id: 'w3' }), '<div class="wf-empty">(no output yet)</div>', 'never an empty box');
 });
 
 test('the Code tab\'s pane, project and onboarding keys have English and Turkish text', () => {

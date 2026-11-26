@@ -46,7 +46,7 @@ async function draw(el, ctx) {
       const row = [...el.querySelectorAll('.task-row')].find((x) => x.dataset.id === String(r.id));
       if (!row) continue;
       row.querySelector('.task-time').textContent = timeText(r);
-      if (expanded.has(r.id)) fillOutput(row.querySelector('.task-out'), r);
+      if (expanded.has(r.id)) fillOutput(row.querySelector('.task-out, .task-view'), r);
     }
     return;
   }
@@ -63,21 +63,21 @@ async function draw(el, ctx) {
   if (!rows.length) { el.appendChild(h(`<div class="pane-empty">${icon('list', 22)}<div>${t('ws_tasks_empty')}</div></div>`)); restore(); return; }
   for (const r of rows) {
     const open = expanded.has(r.id);
-    const row = h(`<div class="task-row ${esc(r.status)}" data-id="${esc(String(r.id))}">
+    const row = h(`<div class="task-row ${esc(r.status)}" data-id="${esc(String(r.id))}" data-kind="${esc(r.kind || '')}">
       <div class="task-line"><span class="dot"></span>
         <div class="task-main"><div class="task-title ellipsis" title="${esc(r.title)}">${esc(r.title)}</div><div class="task-sub ellipsis" title="${esc(r.sub || '')}">${esc(r.sub || '')}</div></div>
         <span class="task-time">${esc(timeText(r))}</span>
         <button class="icon-btn" data-a="out" title="${t('output')}" aria-label="${esc(t('output'))}" aria-expanded="${open}">${icon(open ? 'chevDown' : 'chevRight', 14)}</button>
         ${r.status === 'running' ? `<button class="icon-btn" data-a="stop" title="${t('stop')}" aria-label="${esc(t('stop'))}">${icon('stop', 14)}</button>` : ''}
       </div>
-      ${open ? '<pre class="task-out" tabindex="0">…</pre>' : ''}</div>`);
+      ${open ? (r.render ? '<div class="task-view"></div>' : '<pre class="task-out" tabindex="0">…</pre>') : ''}</div>`);
     row.querySelector('[data-a=out]').onclick = () => { if (open) expanded.delete(r.id); else expanded.add(r.id); draw(el, ctx); };
     const stop = row.querySelector('[data-a=stop]');
     if (stop) stop.onclick = async () => {
       try { if (r.onStop) await r.onStop(); else await call('shell_kill', { id: r.id }); } catch (e) { errorToast(e); }
       draw(el, ctx);
     };
-    if (open) fillOutput(row.querySelector('.task-out'), r);
+    if (open) fillOutput(row.querySelector('.task-out, .task-view'), r);
     el.appendChild(row);
   }
   restore();
@@ -90,6 +90,7 @@ function timeText(r) {
 
 /** A task's output into `pre`; it follows the end only while it's scrolled to the end. */
 async function fillOutput(pre, r) {
+  if (r.render) return r.render(pre); // a view of its own in place of text
   let text;
   try { text = (r.output ? await r.output() : (await call('shell_output', { id: r.id })).output) || t('no_output'); } catch (e) { text = errorText(e); }
   if (pre.textContent === text) return;
@@ -180,36 +181,65 @@ addTaskProvider(async (ctx) => {
 });
 on('subagents-changed', ({ conversation_id }) => { const c = context(); if (c && c.convId === conversation_id) refresh('tasks'); });
 
-// Claude Code's workflows (ultracode): the phase it is in, every agent and what it cost so far
-const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n || 0));
-function workflowText(w) {
-  const lines = [];
-  for (const p of w.phases || []) {
-    lines.push(p.title);
-    for (const a of (w.agents || []).filter((x) => x.phase === p.title)) {
-      const ended = a.state === 'done' || a.state === 'error';
-      const mark = a.state === 'done' ? '✓' : a.state === 'error' ? '✗' : '…';
-      const bits = [a.model && String(a.model).replace(/^claude-/, ''), a.tokens ? `${kTokens(a.tokens)} ${t('tokens')}` : '', a.duration_ms ? elapsed(0, a.duration_ms) : '', !ended && a.last_tool ? a.last_tool : ''].filter(Boolean);
-      lines.push(`  ${mark} ${a.label}${bits.length ? ' · ' + bits.join(' · ') : ''}`);
-      // what it came back with, or why it failed
-      const out = (a.state === 'error' ? a.error : a.result) || '';
-      if (ended && out) lines.push(`      ${out.replace(/\s+/g, ' ').slice(0, 200)}`);
-    }
-  }
-  return lines.join('\n') || w.description || '';
+// Claude Code's workflows (ultracode): its phases, every agent and what it cost so far
+const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 100) / 10}K` : String(n || 0));
+const closedPhases = new Set();  // "<workflow id>:<phase title>" of the phases folded away
+const seenWorkflows = new Set(); // a running workflow opens itself the first time it is listed
+const ended = (a) => a.state === 'done' || a.state === 'error';
+
+function agentRow(a) {
+  const mark = a.state === 'done' ? icon('check', 12) : a.state === 'error' ? icon('x', 12) : '<span class="spinner tiny"></span>';
+  const state = t(a.state === 'done' ? 'done' : a.state === 'error' ? 'failed' : 'running');
+  // on hover: what it is doing now, or what it came back with
+  const tip = (ended(a) ? a.result : a.last_tool) || '';
+  return `<tr class="${ended(a) ? esc(a.state) : 'live'}" title="${esc(tip)}">
+    <td><span class="wf-mark" role="img" aria-label="${esc(state)}">${mark}</span><span class="wf-label">${esc(a.label || '')}</span>${a.model ? ` <span class="wf-model">${esc(String(a.model).replace(/^claude-/, ''))}</span>` : ''}${a.state === 'error' && a.error ? `<div class="wf-error">${esc(a.error)}</div>` : ''}</td>
+    <td class="num">${a.tokens ? kTokens(a.tokens) : ''}</td><td class="num">${a.duration_ms ? esc(elapsed(0, a.duration_ms)) : ''}</td></tr>`;
 }
+
+/** A workflow's phases as folding sections, each a table of its agents: state, tokens, time. */
+export function workflowHtml(w) {
+  const agents = w.agents || [];
+  // the phases the CLI named, then any that only an agent names (or none: '')
+  const titles = [...new Set([...(w.phases || []).map((p) => p.title || ''), ...agents.map((a) => a.phase || '')])];
+  return titles.map((title, i) => {
+    const list = agents.filter((a) => (a.phase || '') === title);
+    const key = `${w.id}:${title}`;
+    const open = !closedPhases.has(key);
+    return `<section class="wf-phase"><button class="wf-head" data-a="ph-${i}" data-ph="${esc(key)}" aria-expanded="${open}">${icon(open ? 'chevDown' : 'chevRight', 13)}<span class="wf-title ellipsis">${esc(title || t('workflow'))}</span>${list.length ? `<span class="wf-count">${list.filter(ended).length}/${list.length}</span>` : ''}</button>${open && list.length ? `<table class="wf-table"><thead><tr><th>${esc(t('subagent'))}</th><th class="num">${esc(t('workflow_tokens'))}</th><th class="num">${esc(t('workflow_time'))}</th></tr></thead><tbody>${list.map(agentRow).join('')}</tbody></table>` : ''}</section>`;
+  }).join('') || `<div class="wf-empty">${esc(w.description || t('no_output'))}</div>`;
+}
+
+function drawWorkflow(box, w) {
+  const html = workflowHtml(w);
+  if (box.__html !== html) {
+    // drawn again under a focused phase button: focus goes to its new copy
+    const a = box.contains(document.activeElement) ? document.activeElement.dataset.a : null;
+    box.__html = html;
+    box.innerHTML = html;
+    if (a) box.querySelector(`[data-a="${a}"]`)?.focus();
+  }
+  box.onclick = (e) => {
+    const b = e.target.closest('[data-ph]');
+    if (!b) return;
+    if (!closedPhases.delete(b.dataset.ph)) closedPhases.add(b.dataset.ph);
+    drawWorkflow(box, w);
+  };
+}
+
 addTaskProvider(async (ctx) => {
   const list = await call('workflows_list', { conversationId: ctx.convId });
   return list.slice().reverse().map((w) => {
     const agents = w.agents || [];
-    const live = agents.filter((a) => a.state !== 'done' && a.state !== 'error');
-    const phase = (live[0] || agents[agents.length - 1] || {}).phase;
+    const id = 'wf-' + w.id;
+    if (!seenWorkflows.has(id)) { seenWorkflows.add(id); if (w.status === 'running') expanded.add(id); }
+    const count = w.status === 'running' ? `${agents.filter(ended).length}/${agents.length}` : agents.length;
     return {
-      id: 'wf-' + w.id, kind: 'workflow', title: `${t('workflow')} · ${w.name || w.description || ''}`,
-      sub: [phase, agents.length ? `${agents.length - live.length}/${agents.length} ${t('workflow_agents')}` : '', w.tokens ? `${kTokens(w.tokens)} ${t('tokens')}` : ''].filter(Boolean).join(' · '),
+      id, kind: 'workflow', title: w.name || w.description || t('workflow'),
+      sub: [agents.length ? `${count} ${t('workflow_agents')}` : '', w.tokens ? `${kTokens(w.tokens)} ${t('tokens')}` : ''].filter(Boolean).join(' · '),
       status: w.status, started: w.started_at, finished: w.finished_at, exit: null,
       onStop: () => call('workflow_stop', { conversationId: ctx.convId, taskId: w.id }),
-      output: async () => workflowText(w),
+      render: (box) => drawWorkflow(box, w),
     };
   });
 });
