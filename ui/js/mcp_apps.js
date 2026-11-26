@@ -147,6 +147,8 @@ export async function mountApp(el, p, ctx) {
     openLink,
   });
   frames.set(frame, handle);
+  // (an app is never folded away with the reply's other steps: parts.js takes its card out first)
+  el.dispatchEvent(new CustomEvent('mcp-app', { bubbles: true, detail: p.id }));
   el.appendChild(frame);
   frame.src = artifactUrl(opened.token);
   return true;

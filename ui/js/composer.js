@@ -114,6 +114,17 @@ export function researchOffered(s = store.settings) {
 /** Fast mode's price, for a model that offers it ([input, output] per million, or just true); null otherwise. */
 const fastOf = (m) => m.fast_price || m.fast || null;
 
+/** Conversations whose replies the account's CLI runs at standard speed although fast mode is on
+ *  (chat.js, on fast-mode-unavailable), until one runs fast again or the model or the switch changes. */
+export const fastUnavailable = new Set();
+
+/** The Fast chip for switch `fast` on model `m`: on, unavailable (asked for, but the replies run at standard
+ *  speed), or null (off, or a model without it). */
+export function fastChip(fast, m, unavailable) {
+  if (!fast || !fastOf(m)) return null;
+  return unavailable ? { state: 'unavailable', label: t('fast_unavailable_chip'), title: t('fast_unavailable_t') } : { state: 'on', label: t('fast_mode'), title: '' };
+}
+
 /** The note beside the Fast switch: how much more it costs. */
 export function fastNote(m) {
   const f = fastOf(m);
@@ -169,7 +180,12 @@ export function createComposer(opts) {
   const attEl = $('.attachments', el);
   const activeEl = $('.active-tools', el);
 
+  const convId = () => ((opts.context && opts.context()) || {}).conversationId;
+  const fastOff = () => fastUnavailable.has(convId());
+
   function persist(patch) {
+    // another model, or the switch turned again: whether it runs fast is known again from the next reply
+    if ('model' in patch || 'fast' in patch) fastUnavailable.delete(convId());
     Object.assign(st, patch);
     if ('model' in patch) rememberModel(mode, patch.model);
     if ('effort' in patch) rememberEffort(mode, patch.effort);
@@ -207,15 +223,16 @@ export function createComposer(opts) {
     const anyOn = (mode === 'chat' && st.web_search) || (st.style && st.style !== 'normal') || research;
     toolsBtn.classList.toggle('on', !!anyOn);
     activeEl.innerHTML = '';
-    const chip = (ic, label, off) => {
-      const c = h(`<span class="active-tool">${icon(ic, 13)} ${esc(label)} <button aria-label="${esc(t('turn_off_x', { x: label }))}">${icon('x', 12)}</button></span>`);
+    const chip = (ic, label, off, { cls = '', title = '', name = label } = {}) => {
+      const c = h(`<span class="active-tool${cls ? ` ${cls}` : ''}"${title ? ` title="${esc(title)}"` : ''}>${icon(ic, 13)} ${esc(label)} <button aria-label="${esc(t('turn_off_x', { x: name }))}">${icon('x', 12)}</button></span>`);
       c.querySelector('button').onclick = () => persist(off);
       activeEl.appendChild(c);
     };
     if (research) chip('compass', t('research'), { research: false });
     if (mode === 'chat' && st.web_search) chip('globe', t('web_search'), { web_search: false });
     if (st.style && st.style !== 'normal') chip('feather', styleName(st.style), { style: 'normal' });
-    if (st.fast && fastOf(m)) chip('zap', t('fast_mode'), { fast: false });
+    const fast = fastChip(st.fast, m, fastOff());
+    if (fast) chip('zap', fast.label, { fast: false }, { cls: fast.state === 'unavailable' ? 'unavailable' : '', title: fast.title, name: t('fast_mode') });
     const mb = $('[data-act=mode]', el);
     if (mb) {
       mb.className = `mode-btn ${st.permission_mode}`;
@@ -428,7 +445,7 @@ export function createComposer(opts) {
       items.push({ element: row });
     }
     if (fastOf(m)) {
-      const row = h(`<label class="menu-item" style="cursor:pointer">${icon('zap', 16)}<span class="mtext">${esc(t('fast_mode'))}<span class="sub">${esc(fastNote(m))}</span></span><span class="switch"><input type="checkbox" ${st.fast ? 'checked' : ''}><span class="track"></span></span></label>`);
+      const row = h(`<label class="menu-item" style="cursor:pointer">${icon('zap', 16)}<span class="mtext">${esc(t('fast_mode'))}<span class="sub">${esc(st.fast && fastOff() ? t('fast_unavailable_t') : fastNote(m))}</span></span><span class="switch"><input type="checkbox" ${st.fast ? 'checked' : ''}><span class="track"></span></span></label>`);
       row.querySelector('input').addEventListener('change', (e) => { persist({ fast: e.target.checked }); });
       items.push({ element: row });
     }

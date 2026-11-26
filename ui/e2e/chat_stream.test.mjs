@@ -89,15 +89,24 @@ test('a streamed reply is uncovered in steps and shows whole the moment it ends'
 
 test('streamed thinking is uncovered the same way, and shows whole once it folds', { skip, timeout: 60000 }, async () => {
   await newChat('think it over');
+  // folded into its line, which says it is thinking; opened, the thinking shows as it comes
+  const line = `document.querySelector('#view .steps')`;
+  const lab = `${line}.querySelector('.steps-lab')`;
+  await waitFor('the thinking line', `!!${line} && ${lab}.classList.contains('shimmer') && ${lab}.textContent === __e2e.t('thinking') + '\\u2026'`);
+  assert.equal(await ev(`${line}.querySelector('.steps-body').offsetHeight`), 0, 'closed by default');
+  await ev(`${line}.querySelector('.steps-head').click()`);
   let covered = 0;
   while (await ev('__e2e.running()')) {
-    if (await ev(`!!document.querySelector('#view .thinking.open') && document.querySelectorAll('#view .reveal-cover:not([hidden])').length > 0`)) covered++;
+    if (await ev(`!!document.querySelector('#view .steps.open .thinking.open') && document.querySelectorAll('#view .reveal-cover:not([hidden])').length > 0`)) covered++;
     await sleep(15);
   }
   assert.ok(covered > 0, 'covered while it thought');
   await idle();
   assert.equal(await ev(COVERS), 0);
-  assert.ok(await ev(`!!document.querySelector('#view .thinking:not(.open)')`), 'folded');
+  assert.equal(await ev(`${lab}.classList.contains('shimmer')`), false, 'the line now says how long it thought');
+  assert.ok(await ev(`${line}.classList.contains('open') && !!${line}.querySelector('.thinking.open')`), 'opened by the person, it stays open');
+  await ev(`${line}.querySelector('.steps-head').click()`);
+  assert.ok(await ev(`!document.querySelector('#view .thinking.open') && ${line}.querySelector('.steps-body').offsetHeight === 0`), 'folded');
   assert.match(await ev(`__e2e.turns().at(-1).text`), /the answer is 42\./);
 });
 

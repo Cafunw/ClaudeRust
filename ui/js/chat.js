@@ -9,7 +9,7 @@ import { t, tOr, currentLanguage } from './i18n.js';
 import { call, on } from './api.js';
 import { store, emit, on as onUi, modelInfo, displayName, saveLocal } from './store.js';
 import { $, esc, h, showMenu, toast, errorToast, initials, attachmentSub, lightbox, confirmDialog, promptDialog, fmtTokens, fmtUsd, snapshot, sameSnapshot, scrollBehavior, convTitle } from './util.js';
-import { createComposer, researchOffered } from './composer.js';
+import { createComposer, researchOffered, fastUnavailable } from './composer.js';
 import { renderParts, turnPlainText, copyText, unifiedDiffHtml, errorMessage, resumable } from './parts.js';
 import { revealAll } from './stream_reveal.js';
 import { editedFiles } from './diffstat.js';
@@ -1513,10 +1513,18 @@ on('ultracode-unavailable', ({ conversation_id }) => {
   ucWarned.add(conversation_id);
   toast(t('ultracode_unavailable'), 'error');
 });
-// fast mode asked for, and the account's CLI runs the turn at standard speed (claudecode.rs): once per chat
+// fast mode asked for, and the account's CLI runs the turn at standard speed (claudecode.rs): the chip says so
+// from now on, and the toast once per chat; a turn that runs fast again brings the chip back
 const fastWarned = new Set();
 on('fast-mode-unavailable', ({ conversation_id }) => {
-  if (!cur || cur.id !== conversation_id || fastWarned.has(conversation_id)) return;
+  fastUnavailable.add(conversation_id);
+  if (!cur || cur.id !== conversation_id) return;
+  cur.composer.refresh();
+  if (fastWarned.has(conversation_id)) return;
   fastWarned.add(conversation_id);
   toast(t('fast_unavailable'));
+});
+on('fast-mode-available', ({ conversation_id }) => {
+  fastUnavailable.delete(conversation_id);
+  if (cur && cur.id === conversation_id) cur.composer.refresh();
 });

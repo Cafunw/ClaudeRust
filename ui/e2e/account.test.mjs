@@ -300,6 +300,40 @@ test('a usage limit is a notice that says when it resets', { skip, timeout: 6000
   assert.ok(c.actions.includes('retry'));
 });
 
+test('fast mode the account can\'t use says so once, and its chip stops saying it is on until a turn runs fast', { skip, timeout: 90000 }, async () => {
+  const conv = await ev(`__e2e.invoke('create_conversation', { req: { kind: 'chat', model: 'claude-opus-5-5', options: { fast: true } } })`);
+  made.push(conv.id);
+  await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${JSON.stringify(conv.id)} } })`);
+  await waitFor('the chat', `__e2e.store.route.params?.id === ${JSON.stringify(conv.id)} && !!document.querySelector('#view .composer textarea')`);
+  const chip = `[...document.querySelectorAll('#view .composer .active-tool')].map((c) => [c.textContent.trim(), c.classList.contains('unavailable')])`;
+  const on = [[await ev(`__e2e.t('fast_mode')`), false]];
+  const unavailable = [[await ev(`__e2e.t('fast_unavailable_chip')`), true]];
+  assert.deepEqual(await ev(chip), on, 'asked for: on');
+  const said = await ev(`__e2e.t('fast_unavailable')`);
+  const toasts = `[...document.querySelectorAll('.toast')].filter((t) => t.textContent.includes(${JSON.stringify(said)})).length`;
+  assert.ok(await ev(`__e2e.type('e2e fast please')`));
+  await waitFor('the toast', `${toasts} === 1`);
+  await idle();
+  assert.deepEqual(await ev(chip), unavailable, 'the chip says the replies run at standard speed');
+  // the next turn at standard speed: no second toast
+  await ev(`document.querySelectorAll('.toast').forEach((t) => t.remove())`);
+  assert.ok(await ev(`__e2e.type('e2e fast still?')`));
+  await waitFor('the second answer', `__e2e.turns().filter((t) => t.role === 'assistant').length === 2`);
+  await idle();
+  assert.equal(await ev(toasts), 0, 'said once per chat');
+  assert.deepEqual(await ev(chip), unavailable);
+  // away and back: still so
+  await ev(`__e2e.emit('navigate', { name: 'new' })`);
+  await waitFor('the new chat', `!!document.querySelector('#view .welcome .composer textarea')`);
+  await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${JSON.stringify(conv.id)} } })`);
+  await waitFor('the chat again', `__e2e.store.route.params?.id === ${JSON.stringify(conv.id)} && !!document.querySelector('#view .composer .active-tool')`);
+  assert.deepEqual(await ev(chip), unavailable, 'kept across a redraw');
+  // a turn that runs fast brings it back
+  assert.ok(await ev(`__e2e.type('e2e fast works now')`));
+  await waitFor('the chip on again', `JSON.stringify(${chip}) === ${JSON.stringify(JSON.stringify(on))}`);
+  await idle();
+});
+
 test('screenshots of the failure cards, dark and in Turkish', { skip: skip || !process.env.CLAUDERUST_E2E_CARD_SHOTS, timeout: 90000 }, async () => {
   const shots = process.env.CLAUDERUST_E2E_CARD_SHOTS;
   fs.mkdirSync(shots, { recursive: true });

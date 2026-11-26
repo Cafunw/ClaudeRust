@@ -1,6 +1,6 @@
 // Rendering of assistant message parts (text, thinking, tools, notices).
 import { icon, ARTIFACT_ICON } from './icons.js';
-import { t } from './i18n.js';
+import { t, currentLanguage } from './i18n.js';
 import { esc, h, morph, toast, errorToast, fmtUsd, snapshot, sameSnapshot, relPath, humanSize } from './util.js';
 import { friendlyError } from './neterr.js';
 import { lineDiff } from './diffstat.js';
@@ -11,7 +11,7 @@ import { mountApp } from './mcp_apps.js';
 import { findTool } from './mcp_tool_info.js';
 import { reveal, revealAll } from './stream_reveal.js';
 import { citeClick } from './cite_card.js';
-import { isSessionTool, renderSessionCard, sentTo } from './session_card.js';
+import { isSessionTool, renderSessionCard, sentTo, startResult } from './session_card.js';
 
 // ------------------------------------------------------------- decorating
 
@@ -618,20 +618,190 @@ function renderFiles(el, p, ctx) {
   });
 }
 
+// ------------------------------------------------------------- step groups
+// The steps between two texts of a reply (thinking, tool calls, web searches) fold into one line that says
+// what was done ("Read 2 files, ran a command") and opens to their rows; while the reply works on them it
+// says what it does now. What the person must see or act on is never folded away.
+
+const STEP_KINDS = new Set(['thinking', 'tool', 'search', 'fetch']);
+const withApp = new Set(); // tool ids whose MCP app is shown (mcp_apps.js says so just before it is)
+
+/** Whether part `p` folds into its run of steps: not a tool that waits for permission, the card of a session
+ *  it started, or one that shows its app. */
+export function isStep(p) {
+  if (!p || !STEP_KINDS.has(p.kind)) return false;
+  if (p.kind !== 'tool') return true;
+  return p.status !== 'awaiting_permission' && !(isSessionTool(p) && startResult(p)) && !withApp.has(p.id);
+}
+
+/** The blocks a turn's parts are drawn as, in order: a part's index alone, or the indices of a run of steps. */
+export function stepRuns(parts) {
+  const out = [];
+  let run = null;
+  parts.forEach((p, i) => {
+    if (!isStep(p)) { run = null; out.push(i); return; }
+    if (!run) out.push((run = []));
+    run.push(i);
+  });
+  return out;
+}
+
+const STEP_WORDS = {
+  Bash: 'cmd', PowerShell: 'cmd', code_execution: 'cmd', bash_code_execution: 'cmd', Read: 'read', NotebookRead: 'read',
+  Grep: 'code', Glob: 'code', LS: 'code', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Write: 'write',
+  WebSearch: 'web', WebFetch: 'fetch', Task: 'agent', Agent: 'agent', conversation_search: 'chats', recent_chats: 'chats',
+  load_tools: 'loaded', TodoWrite: 'todo', ExitPlanMode: 'plan',
+};
+const FILE_WORDS = new Set(['read', 'edit', 'write']);
+// said once however many times they were done ("Searched the code")
+const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'plan', 'sess_list']);
+
+/** A step's word for its group's line, and what tells its counted things apart (a file's path, an MCP server). */
+function stepWord(p) {
+  if (p.kind === 'search') return ['web', ''];
+  if (p.kind === 'fetch') return ['fetch', ''];
+  if (isSessionTool(p)) return ['sess_start', ''];
+  if (isSessionTool(p, 'send_message')) return ['sess_msg', ''];
+  if (isSessionTool(p, 'list_sessions')) return ['sess_list', ''];
+  if (p.server && p.server !== 'anthropic') return ['mcp', p.server];
+  const word = STEP_WORDS[p.tool] || 'tool';
+  const i = p.input || {};
+  return [word, FILE_WORDS.has(word) ? String(i.file_path || i.notebook_path || '') : ''];
+}
+
+/** What a run of steps did, in the app's language: "Read 2 files, ran a command"; thinking alone, how long. */
+export function stepSummary(steps) {
+  const acts = steps.filter((p) => p.kind !== 'thinking');
+  if (!acts.length) {
+    const timed = steps.filter((p) => thoughtFor(p.thinking_ms));
+    return timed.length ? thoughtFor(timed.reduce((ms, p) => ms + Number(p.thinking_ms), 0)) : t('thought_process');
+  }
+  const seen = new Map();
+  for (const p of acts) {
+    const [word, what] = stepWord(p);
+    const key = word === 'mcp' ? `mcp\n${what}` : word;
+    let s = seen.get(key);
+    if (!s) seen.set(key, (s = { word, name: word === 'mcp' ? what : '', n: 0, files: new Set() }));
+    // a file read (or edited) twice is one file
+    if (FILE_WORDS.has(word) && what) { if (!s.files.has(what)) { s.files.add(what); s.n++; } } else s.n++;
+  }
+  return [...seen.values()].map((s, k) => {
+    const key = `steps_${s.word}${s.n > 1 && !ONCE_WORDS.has(s.word) ? '_n' : ''}`;
+    const said = t(key, { n: s.n, name: s.name });
+    // after the first, a phrase goes on in lower case (unless it starts with a name)
+    return k && !t(key).startsWith('{') ? said[0].toLocaleLowerCase(currentLanguage()) + said.slice(1) : said;
+  }).join(', ');
+}
+
+/** What step `p` is doing, as its row says it. */
+function stepNow(p) {
+  if (p.kind === 'thinking') return { text: p.streaming ? `${t('thinking')}…` : thoughtFor(p.thinking_ms) || t('thought_process'), arg: '' };
+  if (p.kind === 'search') return { text: t(p.status === 'running' ? 'searching_web' : 'searched_web'), arg: p.query || '' };
+  if (p.kind === 'fetch') return { text: t(p.status === 'running' ? 'fetching' : 'fetched'), arg: p.title || p.url || '' };
+  const s = toolSummary(p);
+  return { text: s.name, arg: s.arg };
+}
+
+/** A group's line: while the reply works on it (`live`), what it does now; then what it did. `failed` steps are
+ *  said apart, never hidden behind the summary; one thinking alone (`solo`) is the line of its own text, and
+ *  one without its text (omitted by the API) has nothing to open (`empty`). */
+export function stepLine(steps, live) {
+  const solo = steps.length === 1 && steps[0].kind === 'thinking';
+  const last = steps[steps.length - 1];
+  const now = live ? stepNow(last) : { text: stepSummary(steps), arg: '' };
+  return {
+    ...now,
+    live: !!live,
+    failed: steps.filter((p) => p.status === 'error').length,
+    solo,
+    empty: solo && !last.raw && !last.streaming && !last.redacted,
+  };
+}
+
+function newGroup() {
+  const g = document.createElement('div');
+  g.className = 'steps';
+  g.innerHTML = `<button class="steps-head" type="button" aria-expanded="false"><span class="steps-lab"></span><span class="steps-arg"></span><span class="steps-fail"></span>${icon('chevRight', 14, 'class="chev"')}</button><div class="steps-body"></div>`;
+  const head = g.firstElementChild;
+  head.addEventListener('click', () => {
+    const open = g.classList.toggle('open');
+    head.setAttribute('aria-expanded', String(open));
+    // one thinking alone opens with its line (and stays open if more steps join it)
+    const th = g.classList.contains('solo') && g.querySelector('.steps-body > .thinking');
+    if (th) { th.classList.toggle('open', open); th.dataset.userToggled = '1'; expanded(th); }
+  });
+  return g;
+}
+
+/** Draw group `g`'s line for `steps`; whether it changed. Only its texts change: focus on it stays. */
+function drawGroup(g, steps, live) {
+  const l = stepLine(steps, live);
+  const sig = JSON.stringify(l);
+  if (g.__sig === sig) return false;
+  g.__sig = sig;
+  const head = g.firstElementChild;
+  const lab = head.querySelector('.steps-lab');
+  lab.textContent = l.text;
+  lab.classList.toggle('shimmer', l.live);
+  head.querySelector('.steps-arg').textContent = l.arg;
+  head.querySelector('.steps-fail').innerHTML = l.failed ? `<span class="sr-only">, </span>${icon('alert', 13)}${esc(t('steps_failed', { n: l.failed }))}` : '';
+  g.classList.toggle('solo', l.solo);
+  g.classList.toggle('empty', l.empty);
+  head.disabled = l.empty;
+  return true;
+}
+
+const groupOf = (el) => (el.parentElement && el.parentElement.classList.contains('steps-body') ? el.parentElement.parentElement : null);
+
+/** Put the part elements `container.__els` where `parts` go: runs of steps in their groups (each kept, with
+ *  whether it is open, while its run goes on), the rest on their own. Elements already in place are not
+ *  moved (a move would drop focus). Whether anything changed. */
+function place(container, parts, ctx) {
+  const els = container.__els;
+  const runs = stepRuns(parts);
+  const prev = new Set(container.__groups || []);
+  const groups = [];
+  let changed = false;
+  const blocks = runs.map((r, n) => {
+    if (typeof r === 'number') return els[r];
+    let g = [...prev].find((x) => x.__from === r[0]);
+    for (const i of r) if (!g && prev.has(groupOf(els[i]))) g = groupOf(els[i]);
+    if (g) prev.delete(g); else { g = newGroup(); changed = true; }
+    g.__from = r[0];
+    groups.push(g);
+    const body = g.lastElementChild;
+    r.forEach((i, k) => { if (body.children[k] !== els[i]) { body.insertBefore(els[i], body.children[k] || null); changed = true; } });
+    // the last group of a reply still under way is what it does now
+    if (drawGroup(g, r.map((i) => parts[i]), !!(ctx && ctx.streaming) && n === runs.length - 1)) changed = true;
+    return g;
+  });
+  for (const g of prev) { g.remove(); changed = true; }
+  container.__groups = groups;
+  blocks.forEach((b, k) => { if (container.children[k] !== b) { container.insertBefore(b, container.children[k] || null); changed = true; } });
+  while (container.children.length > blocks.length) { container.lastElementChild.remove(); changed = true; }
+  return changed;
+}
+
 /** Update the parts container of an assistant turn. Returns whether any
  *  part was drawn or removed (false: the DOM is as it was). */
 export function renderParts(container, parts, ctx) {
-  const existing = Array.from(container.children);
-  let changed = false;
+  const els = container.__els || (container.__els = []);
+  if (!container.__apps) {
+    container.__apps = true;
+    // a tool whose app is about to show leaves its group first (a frame that moves loads again)
+    container.addEventListener('mcp-app', (e) => { withApp.add(e.detail); place(container, ...container.__last); });
+  }
+  container.__last = [parts, ctx];
   parts.forEach((p, i) => {
-    let el = existing[i];
-    if (el && el.dataset.kind !== p.kind) { el.remove(); el = null; }
-    if (!el) {
-      el = document.createElement('div');
-      el.dataset.kind = p.kind;
-      const ref = container.children[i] || null;
-      container.insertBefore(el, ref);
-    }
+    if (els[i] && (els[i].dataset.kind !== p.kind || !container.contains(els[i]))) { els[i].remove(); els[i] = null; }
+    if (!els[i]) { els[i] = document.createElement('div'); els[i].dataset.kind = p.kind; }
+  });
+  let changed = false;
+  for (const el of els.splice(parts.length)) { el.remove(); changed = true; }
+  // in place before they are drawn: the reveal measures them
+  if (place(container, parts, ctx)) changed = true;
+  parts.forEach((p, i) => {
+    const el = els[i];
     // the whole turn comes again with every streamed change (~20 times a
     // second): only parts whose data changed are drawn again. A snapshot,
     // not JSON.stringify, for that: a turn's finished tool outputs can be
@@ -664,7 +834,6 @@ export function renderParts(container, parts, ctx) {
       default: el.textContent = '';
     }
   });
-  for (let j = container.children.length - 1; j >= parts.length; j--) { container.children[j].remove(); changed = true; }
   return changed;
 }
 

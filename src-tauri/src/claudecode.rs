@@ -1108,11 +1108,16 @@ fn continue_request(reply: &Value) -> Value {
     )}])
 }
 
-/// The `fast-mode-unavailable` event for a turn that asked for fast mode and runs without it, from the CLI's
-/// `init` line: off, and why (`fast_mode_disabled_reason`: no usage credits on the plan, the organisation
-/// turned it off...). The turn goes on at the standard speed; a cooldown after a rate limit isn't reported.
-fn fast_mode_notice(conv_id: &str, init: &Value) -> Option<Value> {
-    (init["fast_mode_state"] == "off").then(|| json!({"conversation_id": conv_id, "reason": init["fast_mode_disabled_reason"]}))
+/// The event for a turn that asked for fast mode, from the CLI's `init` line: `fast-mode-unavailable` when it
+/// runs without it, off, and why (`fast_mode_disabled_reason`: no usage credits on the plan, the organisation
+/// turned it off...), the turn going on at the standard speed; `fast-mode-available` when it runs fast (the
+/// composer stops saying it can't). A cooldown after a rate limit isn't reported.
+fn fast_mode_event(conv_id: &str, init: &Value) -> Option<(&'static str, Value)> {
+    match init["fast_mode_state"].as_str() {
+        Some("off") => Some(("fast-mode-unavailable", json!({"conversation_id": conv_id, "reason": init["fast_mode_disabled_reason"]}))),
+        Some("on") => Some(("fast-mode-available", json!({"conversation_id": conv_id}))),
+        _ => None,
+    }
 }
 
 /// The CLI's `api_retry` line as the `generation-retry` event the API engine sends (engine.rs).
@@ -2141,8 +2146,8 @@ async fn run_once<R: Runtime>(
                             let sid = sid.to_string();
                             update_conv_options(st, conv_id, |o| o["cc_session"] = json!(sid));
                         }
-                        if let Some(n) = fast_mode_notice(conv_id, &ev).filter(|_| fast_asked) {
-                            let _ = app.emit("fast-mode-unavailable", n);
+                        if let Some((name, n)) = fast_mode_event(conv_id, &ev).filter(|_| fast_asked) {
+                            let _ = app.emit(name, n);
                         }
                     }
                     let sub = ev["subtype"].as_str().unwrap_or("");
@@ -3606,13 +3611,13 @@ mod tests {
     fn fast_mode_the_cli_cant_give_is_reported() {
         // init lines as the installed CLI (2.1.326) printed them: without the opt-in, with it, on a model without it
         let off = json!({"type": "system", "subtype": "init", "fast_mode_state": "off", "fast_mode_disabled_reason": "sdk_opt_in_required"});
-        assert_eq!(fast_mode_notice("c1", &off), Some(json!({"conversation_id": "c1", "reason": "sdk_opt_in_required"})));
-        assert_eq!(fast_mode_notice("c1", &json!({"subtype": "init", "fast_mode_state": "off"})).unwrap()["reason"], Value::Null);
-        for state in ["on", "cooldown"] {
-            assert_eq!(fast_mode_notice("c1", &json!({"subtype": "init", "fast_mode_state": state})), None);
-        }
+        assert_eq!(fast_mode_event("c1", &off), Some(("fast-mode-unavailable", json!({"conversation_id": "c1", "reason": "sdk_opt_in_required"}))));
+        assert_eq!(fast_mode_event("c1", &json!({"subtype": "init", "fast_mode_state": "off"})).unwrap().1["reason"], Value::Null);
+        // a later turn that runs fast again says so
+        assert_eq!(fast_mode_event("c1", &json!({"subtype": "init", "fast_mode_state": "on"})), Some(("fast-mode-available", json!({"conversation_id": "c1"}))));
+        assert_eq!(fast_mode_event("c1", &json!({"subtype": "init", "fast_mode_state": "cooldown"})), None);
         // an older CLI that doesn't say
-        assert_eq!(fast_mode_notice("c1", &json!({"subtype": "init"})), None);
+        assert_eq!(fast_mode_event("c1", &json!({"subtype": "init"})), None);
     }
 
     /// Deleting a chat gives up the CLI sessions only it referred to, on every branch: a fork resuming one

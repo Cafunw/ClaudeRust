@@ -448,6 +448,8 @@ input[type=checkbox]:disabled { opacity: .5; cursor: default; }
   background: var(--accent-soft); color: var(--accent-ink); font-size: 12px;
 }
 .active-tool button { color: inherit; display: inline-flex; }
+/* asked for, but not what the replies get (fast mode the account can't use right now) */
+.active-tool.unavailable { background: var(--bg-2); color: var(--text-2); }
 
 /* ---------------------------------------------------------------- chat view */
 .chat-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; scroll-behavior: auto; }
@@ -581,6 +583,28 @@ input[type=checkbox]:disabled { opacity: .5; cursor: default; }
 .thinking-body.md p { margin-bottom: 0.6em; }
 .shimmer { background: linear-gradient(90deg, var(--text-2) 0%, var(--text-0) 50%, var(--text-2) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 2s linear infinite; }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* a reply's steps between two texts: one muted line that says what was done, opening to their rows */
+.steps { margin: 0 0 14px; font-family: var(--font-ui); }
+.part-text + .steps { margin-top: 12px; }
+.steps-head { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 26px; padding: 3px 0; border-radius: 8px; color: var(--text-2); font-size: 14px; font-weight: 400; text-align: left; }
+.steps-head:hover { color: var(--text-0); }
+.steps-lab { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps-arg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--text-3); }
+.steps-fail { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--danger); font-size: 13px; }
+.steps-arg:empty, .steps-fail:empty { display: none; }
+.steps-head .chev { flex: none; color: var(--text-3); transition: transform .15s; }
+.steps.open > .steps-head .chev { transform: rotate(90deg); }
+.steps.empty > .steps-head .chev { display: none; }
+.steps.empty > .steps-head, .steps.empty > .steps-head:hover { color: var(--text-2); cursor: default; }
+.steps-body { display: none; margin: 6px 0 4px 2px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border-strong); }
+.steps.open > .steps-body { display: block; }
+.steps-body > .thinking { margin: 0 0 6px; }
+.steps-body > :last-child { margin-bottom: 0; }
+/* one thinking alone: the group's line is its own, and it opens to its text */
+.steps.solo > .steps-body { margin: 0; padding: 0; border: 0; }
+.steps.solo > .steps-body > .thinking > .thinking-head { display: none; }
+.steps.solo > .steps-body > .thinking > .thinking-body { display: block; }
 
 /* tool rows */
 .tool { margin: 0 0 6px; font-family: var(--font-ui); border: 1px solid transparent; border-radius: 12px; background: none; overflow: hidden; }

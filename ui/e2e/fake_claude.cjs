@@ -19,6 +19,8 @@
 //       "... slow ..."                 -> 150 words at 100 ms each (to test Stop)
 //       notes from linked sessions     -> "Noted: <the start of the first note>"
 //       anything else                  -> "Account answer to <text>. ..." in pieces
+//     with fast mode asked for (fastMode in the flag settings), each turn's init says it is off, as on an
+//     account without it, unless the message says "fast works"
 //     a message with shouldQuery false (an earlier conversation) is taken in, unanswered, and a
 //     generate_session_title request gets "E2E account chat"
 // Each start, with its arguments, what it read and its exit, is logged to log.jsonl beside it, with its pid.
@@ -32,6 +34,10 @@ process.on('exit', (code) => log({ exit: code }));
 const write = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const has = (flag) => argv.includes(flag);
+/** Whether the flag settings file (`--settings <path>`) turns fast mode on. */
+function fastAsked() {
+  try { return has('--settings') && JSON.parse(fs.readFileSync(argv[argv.indexOf('--settings') + 1], 'utf8')).fastMode === true; } catch { return false; }
+}
 log({ argv, max_out: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS || null });
 
 if (has('--version')) {
@@ -90,7 +96,9 @@ function turns() {
     stream({ type: 'message_stop' });
   };
   const turn = async (text, notes) => {
-    write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [] });
+    // fast mode asked for (the flag settings' fastMode): off as on an account without it, unless the message says "fast works"
+    const fast = fastAsked() ? { fast_mode_state: /\bfast works\b/i.test(text) ? 'on' : 'off', fast_mode_disabled_reason: 'e2e_no_fast' } : {};
+    write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [], ...fast });
     const failure = !notes && FAILURES.find(([asks]) => asks.test(text));
     if (failure) {
       // as the real CLI: a synthetic reply that says the failure, then a result that is an error

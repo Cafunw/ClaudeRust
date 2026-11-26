@@ -227,6 +227,56 @@ test('a Code session asks before it writes a file', { skip, timeout: 60000 }, as
   }
 });
 
+test('a reply\'s steps are one line that opens to their rows, and a tool asking permission is not folded away', { skip, timeout: 90000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clauderust-e2e-'));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'hello from a\n');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'hello from b\n');
+  mock.cwd = dir;
+  let conv = null;
+  try {
+    conv = await ev(`__e2e.invoke('create_conversation', { req: { kind: 'code', cwd: ${JSON.stringify(dir)}, options: { engine: 'builtin', worktree: false, permission_mode: 'default' } } })`);
+    const hooks = await ev(`__e2e.invoke('hooks_info', { conversationId: ${JSON.stringify(conv.id)} })`);
+    if (hooks.active.length) {
+      cannotRun(t, `the dev copy would run ${hooks.active.length} hook(s) from your Claude Code settings; start it with CLAUDE_CONFIG_DIR on an empty folder (npm run e2e does)`);
+      return;
+    }
+    await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${JSON.stringify(conv.id)} } })`);
+    await waitFor('the session', `document.querySelector('#view .topbar .code-topinfo')?.textContent === ${JSON.stringify(path.basename(dir))} && !!document.querySelector('#view .composer textarea')`);
+    // thinking, two reads, then the answer
+    assert.ok(await ev(`__e2e.type('steps please')`));
+    await waitFor('the answer after the steps', `__e2e.turns().some((t) => t.text.includes('nothing else in it'))`);
+    await idle();
+    const turn = `[...document.querySelectorAll('#view .turn.assistant')].pop()`;
+    const groups = `[...${turn}.querySelectorAll('.parts > .steps')]`;
+    assert.deepEqual(await ev(`${groups}.map((g) => [g.querySelector('.steps-head').textContent.trim(), g.classList.contains('open'), g.querySelectorAll('.steps-body > [data-kind]').length])`),
+      [[await ev(`__e2e.t('steps_read_n', { n: 2 })`), false, 3]], 'one closed line for the thinking and both reads, the thinking not counted');
+    assert.ok(await ev(`!!${turn}.querySelector('.parts > .part-text')`), 'the answer stays outside');
+    assert.equal(await ev(`${turn}.querySelector('.steps-body').offsetHeight`), 0, 'its rows folded away');
+    await ev(`${turn}.querySelector('.steps-head').click()`);
+    assert.equal(await ev(`${turn}.querySelector('.steps-head').getAttribute('aria-expanded')`), 'true');
+    assert.deepEqual(await ev(`[...${turn}.querySelectorAll('.steps-body > *')].map((r) => r.classList.contains('thinking') ? 'thinking' : r.querySelector('.tname').textContent)`), ['thinking', 'Read', 'Read']);
+    assert.ok(await ev(`[...${turn}.querySelectorAll('.steps-body > .tool')].every((r) => r.offsetHeight > 0)`), 'opened, its rows show');
+    // each row still opens to its own details
+    await ev(`${turn}.querySelector('.steps-body > .tool .tool-head').click()`);
+    await waitFor('the read\'s output', `${turn}.querySelector('.steps-body > .tool.open .tool-body')?.innerText.includes('hello from a')`);
+
+    // a tool waiting for permission is drawn on its own, beside its card
+    assert.ok(await ev(`__e2e.type('please write the file')`));
+    await waitFor('the permission card', `!!document.querySelector('#view .perm-card')`);
+    const row = `[...${turn}.querySelectorAll('.tool')].find((r) => r.querySelector('.tname')?.textContent === 'Write')`;
+    assert.deepEqual(await ev(`[!!${row}.closest('.steps'), ${row}.offsetHeight > 0]`), [false, true], 'not in a group, and shown');
+    await ev(`document.querySelector('#view .perm-card .pactions button').click()`);
+    await waitFor('the answer after the tool', `__e2e.turns().some((t) => t.text.includes('Done:'))`);
+    await idle();
+    // once it ran it is a step like the others
+    assert.equal(await ev(`${turn}.querySelector('.parts > .steps .steps-head').textContent.trim()`), await ev(`__e2e.t('steps_write')`));
+  } finally {
+    if (conv) await ev(`__e2e.invoke('delete_conversation', { id: ${JSON.stringify(conv.id)} })`);
+    mock.cwd = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Settings opens and shows its sections', { skip, timeout: 60000 }, async () => {
   await ev(`__e2e.key(',', { code: 'Comma', ctrlKey: !navigator.userAgent.includes('Mac'), metaKey: navigator.userAgent.includes('Mac') })`);
   await waitFor('Settings', `!!document.querySelector('.modal-scrim .settings')`);

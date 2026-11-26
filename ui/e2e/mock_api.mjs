@@ -103,7 +103,33 @@ async function stream(res, body, mock) {
   const tools = (body.tools || []).map((t) => t.name);
   const echo = tools.find((t) => t.endsWith('__echo'));
   let stop = 'end_turn';
-  if (result) await text([`Done: ${resultText(result)}`], 0);
+  // "steps…" in a Code session (mock.cwd): thinking and two reads, then the answer; "steps more" goes on with a
+  // search of the code and a read that fails before it answers
+  const askedAt = body.messages.findLastIndex((m) => m.role === 'user' && userText(m.content).trim());
+  const prompt = askedAt < 0 ? '' : userText(body.messages[askedAt].content);
+  const rounds = body.messages.slice(askedAt + 1).filter((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result')).length;
+  const steps = /^steps\b/i.test(prompt) && mock.cwd;
+  if (steps && rounds < (/\bmore\b/i.test(prompt) ? 2 : 1)) {
+    if (rounds === 0) {
+      send({ type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '' } });
+      for (const p of 'I should read both notes before I answer. '.repeat(4).split(/(?<= )/)) {
+        send({ type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: p } });
+        await sleep(15);
+      }
+      send({ type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'sig' } });
+      send({ type: 'content_block_stop', index });
+      index++;
+      tool(`toolu_ra_${n}`, 'Read', { file_path: path.join(mock.cwd, 'a.txt') });
+      tool(`toolu_rb_${n}`, 'Read', { file_path: path.join(mock.cwd, 'b.txt') });
+    } else {
+      await text(['Both notes say hello. ', 'Let me look through the rest of the folder.'], 30);
+      tool(`toolu_glob_${n}`, 'Glob', { pattern: '*.txt' });
+      tool(`toolu_grep_${n}`, 'Grep', { pattern: 'hello' });
+      tool(`toolu_rc_${n}`, 'Read', { file_path: path.join(mock.cwd, 'missing.txt') });
+    }
+    stop = 'tool_use';
+  } else if (steps && result) await text(['The folder holds two notes that say hello; ', 'nothing else in it mentions them.'], 30);
+  else if (result) await text([`Done: ${resultText(result)}`], 0);
   else if (/^slow/i.test(asked)) await text(Array.from({ length: 400 }, (_, i) => `w${i} `), 50);
   else if (/^long/i.test(asked)) await text(LONG.split(/(?<= )/), 10);
   else if (/^think/i.test(asked)) {
