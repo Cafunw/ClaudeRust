@@ -193,6 +193,27 @@ test('a tool call through the CLI waits on the permission card', { skip, timeout
   assert.equal(liveTurnRuns().length, 1, JSON.stringify(liveTurnRuns().map((r) => r.pid)));
 });
 
+test('Improve my message rewrites the draft through the CLI, and keeps a draft whose rewrite was cut off', { skip, timeout: 60000 }, async () => {
+  await waitFor('the chat composer', `!!document.querySelector('#view .composer textarea')`);
+  const api = mock.requests.length;
+  const oneShots = () => runs().filter((r) => r.argv[r.argv.indexOf('--output-format') + 1] === 'json' && r.argv.some((a) => a.startsWith('You rewrite a draft message')));
+  const improve = async (text) => {
+    await ev(`(() => { const ta = document.querySelector('#view .composer textarea'); ta.focus(); ta.value = ${JSON.stringify(text)}; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await ev(`document.querySelector('#view .composer [data-act=tools]').click()`);
+    await waitFor('the tools menu', `!!document.querySelector('.popover .menu-item')`);
+    await ev(`[...document.querySelectorAll('.popover .menu-item')].find((b) => b.textContent.includes(__e2e.t('improve_msg'))).click()`);
+    await waitFor('the rewrite to end', `!document.querySelector('#view .composer textarea').classList.contains('improving')`);
+    return ev(`document.querySelector('#view .composer textarea').value`);
+  };
+  // the CLI resumed a cut answer: the draft stays as it was written
+  assert.equal(await improve('e2e cut this draft'), 'e2e cut this draft');
+  await waitFor('the too-long notice', `[...document.querySelectorAll('.toast')].some((t) => /too long to rewrite|yeniden yazılamayacak/.test(t.textContent))`);
+  assert.equal(await improve('e2e make this clearer'), 'Rewritten: e2e make this clearer');
+  assert.equal(oneShots().length, 2, JSON.stringify(runs().map((r) => r.argv.slice(0, 4))));
+  assert.equal(mock.requests.length, api, 'no Messages request went to the API');
+  await ev(`(() => { const ta = document.querySelector('#view .composer textarea'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+});
+
 test('no uncaught errors in the page', { skip }, () => {
   assert.deepEqual(cdp.exceptions, []);
 });

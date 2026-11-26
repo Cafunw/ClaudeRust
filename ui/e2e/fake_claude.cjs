@@ -3,7 +3,9 @@
 // exactly as it runs an npm-installed CLI. No model runs and nothing is spent. It answers what the app asks:
 //   --version, auth status --json      -> a signed-in CLI 2.1
 //   -p --output-format json            -> a title (an error when CLAUDE_CODE_MAX_OUTPUT_TOKENS leaves no room for
-//                                          the ~255 tokens Haiku 5.5 thinks, as the real CLI does)
+//                                          the ~255 tokens Haiku 5.5 thinks, as the real CLI does); for a <draft>
+//                                          (Improve my message) "Rewritten: <draft>", or with "cut" in it the last
+//                                          piece of an answer the CLI resumed after a cut (num_turns 2)
 //   -p --input-format stream-json      -> a turn per message of the person's, as long as its input is open:
 //       "... artifact ..."             -> an HTML artifact
 //       "... echo ..."                 -> calls the e2e MCP server's echo tool, after asking permission
@@ -32,6 +34,11 @@ if (has('--version')) {
   process.stdin.on('data', (d) => (input += d)).on('end', () => {
     log({ one_shot: input.slice(0, 200) });
     const room = Number(process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS) >= 300;
+    const draft = /<draft>\n([\s\S]*)\n<\/draft>/.exec(input);
+    if (draft && room) {
+      const cut = /\bcut\b/.test(draft[1]);
+      return write({ type: 'result', subtype: 'success', is_error: false, num_turns: cut ? 2 : 1, result: cut ? 'only the last piece' : `Rewritten: ${draft[1]}`, usage: { input_tokens: 120, output_tokens: 270 } });
+    }
     write(room
       ? { type: 'result', subtype: 'success', is_error: false, result: 'Title: E2E account chat', usage: { input_tokens: 120, output_tokens: 270 } }
       : { type: 'result', subtype: 'success', is_error: true, result: `API Error: Claude's response exceeded the ${process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS} output token maximum.` });

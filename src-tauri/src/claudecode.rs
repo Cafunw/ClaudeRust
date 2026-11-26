@@ -285,6 +285,34 @@ fn json_result(stdout: &[u8]) -> Value {
 /// no tools, settings or saved session, low effort (thinking as little as the model allows), at most `max_tokens`
 /// out (thinking included), `input` on stdin.
 pub async fn one_shot(st: &AppState, system: &str, input: &str, max_tokens: u32, timeout: Duration) -> AppResult<String> {
+    one_shot_text(&one_shot_result(st, system, input, max_tokens, timeout).await?)
+}
+
+/// As `one_shot`, and whether the answer was cut off at `max_tokens` (then with no text: none of it is whole).
+pub async fn one_shot_cut(st: &AppState, system: &str, input: &str, max_tokens: u32, timeout: Duration) -> AppResult<(String, bool)> {
+    cut_answer(&one_shot_result(st, system, input, max_tokens, timeout).await?)
+}
+
+/// A cut answer, as Claude Code 2.1.326 ends it (probed against a mock API): it asks the model to go on, up to
+/// three times, and `result` holds only the last piece, so with no tools any turn past the first means a cut;
+/// when every piece was cut it ends with `api_error: "max_output_tokens"` and no answer.
+fn cut_answer(v: &Value) -> AppResult<(String, bool)> {
+    if v["api_error"] == "max_output_tokens" {
+        return Ok((String::new(), true));
+    }
+    let text = one_shot_text(v)?;
+    Ok(if v["num_turns"].as_u64().is_some_and(|n| n > 1) { (String::new(), true) } else { (text, false) })
+}
+
+fn one_shot_text(v: &Value) -> AppResult<String> {
+    match v["result"].as_str() {
+        Some(r) if v["is_error"] != true => Ok(r.to_string()),
+        r => Err(AppError::coded("claude_code", Value::Null, format!("Claude Code couldn't answer: {}", truncate_chars(r.unwrap_or_default(), 300)))),
+    }
+}
+
+/// The result line of one `one_shot` run.
+async fn one_shot_result(st: &AppState, system: &str, input: &str, max_tokens: u32, timeout: Duration) -> AppResult<Value> {
     let cli = find_cli(&st.settings.read().claude_code_path).ok_or_else(|| AppError::coded("cli_not_installed", Value::Null, "Claude Code isn't installed."))?;
     let args: Vec<String> = [
         "-p", "--model", "haiku", "--effort", "low", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
@@ -307,11 +335,7 @@ pub async fn one_shot(st: &AppState, system: &str, input: &str, max_tokens: u32,
     let out = tokio::time::timeout(timeout, child.wait_with_output())
         .await
         .map_err(|_| AppError::coded("cli_timeout", json!({"s": timeout.as_secs()}), "Claude took too long to answer."))??;
-    let v = json_result(&out.stdout);
-    match v["result"].as_str() {
-        Some(r) if v["is_error"] != true => Ok(r.to_string()),
-        r => Err(AppError::coded("claude_code", Value::Null, format!("Claude Code couldn't answer: {}", truncate_chars(r.unwrap_or_default(), 300)))),
-    }
+    Ok(json_result(&out.stdout))
 }
 
 /// An empty folder of ours where chat conversations run the CLI, so no
@@ -2870,6 +2894,22 @@ mod tests {
         let stored = st.db.msg_get(&reply.id).unwrap();
         assert_eq!((stored.content, stored.meta["error"]["kind"].as_str()), (json!([]), Some("cli_not_signed_in")));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_one_shot_cut_at_max_tokens_is_told() {
+        // the result lines Claude Code 2.1.326 printed against a mock API: a whole answer, one cut and resumed
+        // (only the last piece in `result`), and every piece cut
+        let whole = json!({"type": "result", "is_error": false, "num_turns": 1, "stop_reason": "end_turn", "result": "the whole rewrite"});
+        let resumed = json!({"type": "result", "is_error": false, "num_turns": 2, "stop_reason": "end_turn", "result": "first part 2 of a long rewrite"});
+        let all_cut = json!({"type": "result", "is_error": true, "num_turns": 4, "api_error": "max_output_tokens", "result": "API Error: Claude's response exceeded the 2048 output token maximum."});
+        assert_eq!(cut_answer(&whole).unwrap(), ("the whole rewrite".to_string(), false));
+        assert_eq!(cut_answer(&resumed).unwrap(), (String::new(), true));
+        assert_eq!(cut_answer(&all_cut).unwrap(), (String::new(), true));
+        // other failures stay errors, and one_shot's callers still get the error for a cut one
+        assert_eq!(cut_answer(&json!({"is_error": true, "result": "Not logged in · Please run /login"})).unwrap_err().kind(), "claude_code");
+        assert_eq!(one_shot_text(&all_cut).unwrap_err().kind(), "claude_code");
+        assert_eq!(one_shot_text(&whole).unwrap(), "the whole rewrite");
     }
 
     #[test]

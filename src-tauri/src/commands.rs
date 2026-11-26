@@ -3067,33 +3067,24 @@ pub async fn pr_suggest(state: St<'_>, conversation_id: String, base: String) ->
     let st = state.inner().clone();
     let root = session_repo(&st, &conversation_id).await?;
     let input = crate::pullrequest::draft_input(&root, &base).await;
-    let client = st.client()?;
-    let model_id = st.settings.read().title_model.clone();
-    let model = models::info(&model_id);
-    let mut body = json!({
-        "model": model_id,
-        "max_tokens": 2048,
-        "system": crate::pullrequest::PR_PROMPT,
-        "messages": [{"role": "user", "content": input}],
-    });
-    match model.thinking {
-        models::Thinking::Disableable => body["thinking"] = json!({"type": "disabled"}),
-        models::Thinking::BetweenTools => body["thinking"] = json!({"type": "between_tools"}),
-        _ => {}
-    }
-    let v = tokio::time::timeout(std::time::Duration::from_secs(60), client.create(&body, &[]))
-        .await
-        .map_err(|_| AppError::coded("timed_out", Value::Null, "Drafting the description took too long."))??;
-    let text: String = v["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect();
+    // cut off: the API's start of it is still offered, as before (the person edits it before the pull request is
+    // made); the CLI kept only its end, so nothing comes then
+    let (text, _) = quick_complete(&st, crate::pullrequest::PR_PROMPT, input, 2048).await?;
     let (title, body) = crate::pullrequest::split_draft(&text);
     Ok(json!({"title": title, "body": body}))
 }
 
-/// One short completion from the fast model (titles, rewrites, drafts).
-/// Also tells whether the answer hit `max_tokens` (was cut off).
+/// One short completion from the fast model (rewrites, drafts), where chats run: through the Claude account's
+/// CLI (as titles and the memory are asked) or the API key. Also tells whether the answer hit `max_tokens`
+/// (was cut off).
 async fn quick_complete(st: &AppState, system: &str, user: String, max_tokens: u32) -> AppResult<(String, bool)> {
-    let client = st.client()?;
     let model_id = st.settings.read().title_model.clone();
+    let probe = crate::db::Conversation { kind: "chat".into(), model: model_id.clone(), ..Default::default() };
+    if crate::claudecode::uses_cli(st, &probe).await {
+        let (text, cut) = crate::claudecode::one_shot_cut(st, system, &user, max_tokens, std::time::Duration::from_secs(60)).await?;
+        return Ok((text.trim().to_string(), cut));
+    }
+    let client = st.client()?;
     let model = models::info(&model_id);
     let mut body = json!({"model": model_id, "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": user}]});
     match model.thinking {
