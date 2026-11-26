@@ -59,6 +59,7 @@ pub mod research;
 pub mod routines;
 pub mod scripts;
 pub mod secrets;
+pub mod sessions;
 pub mod settings;
 pub mod shellenv;
 pub mod slash;
@@ -604,6 +605,7 @@ pub fn run() {
             commands::preview_urls,
             commands::doctor,
             commands::subagents_list,
+            commands::sessions_family,
             commands::subagent_output,
             commands::subagent_stop,
             commands::subagents_clear,

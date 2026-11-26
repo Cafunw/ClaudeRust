@@ -474,6 +474,73 @@ fn a_chat_turn_streams_its_reply_and_stores_it_with_its_cost() {
     });
 }
 
+#[test]
+fn a_code_sessions_cli_starts_a_session_through_the_card_and_hears_back_from_it() {
+    block_on(async {
+        let h = Harness::new("code");
+        h.st.db.conv_set_options(&h.conv, &json!({"engine": "claude-code", "permission_mode": "default"})).unwrap();
+        h.st.settings.write().code_checkpoints = false;
+        let (sid, child_sid) = (new_id(), new_id());
+        h.transcript(&sid, 0.0);
+        let args = json!({"title": "Fix the tests", "brief": "make them pass", "worktree": false});
+        let ask = |id: &str, tool: &str, tool_use_id: &str| out(json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": format!("mcp__clauderust_session__{tool}"), "input": args, "tool_use_id": tool_use_id}}));
+        let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "start_session", "arguments": args}});
+        h.cli.script(vec![
+            // the parent: listing never asks, starting asks; then the call itself
+            vec![
+                read_user(),
+                init(&sid),
+                ask("perm-list", "list_sessions", "toolu_l"),
+                read(json!({"type": "control_response", "response": {"request_id": "perm-list"}})),
+                ask("perm-1", "start_session", "toolu_s"),
+                read(json!({"type": "control_response", "response": {"request_id": "perm-1"}})),
+                out(json!({"type": "control_request", "request_id": "mcp-1", "request": {"subtype": "mcp_message", "server_name": "clauderust_session", "message": call}})),
+                read(json!({"type": "control_response", "response": {"request_id": "mcp-1"}})),
+                assistant(&sid, "msg_1", "uuid-1", text("Started it.")),
+                result(&sid, 0.01),
+            ],
+            // the child, on its brief
+            vec![read_user(), init(&child_sid), assistant(&child_sid, "msg_c", "uuid-c", text("child done")), result(&child_sid, 0.01)],
+            // the parent again, continued with the child's note
+            vec![read_user(), init(&sid), assistant(&sid, "msg_2", "uuid-2", text("Noted.")), result(&sid, 0.02)],
+        ]);
+        let user = h.say("Split the tests off", None);
+        let turn = h.start(&user);
+        let card = until("the card", || h.events("permission-request").pop()).await;
+        assert_eq!((card["kind"].as_str(), card["tool"].as_str(), card["tool_name"].as_str()), (Some("session"), Some("mcp__clauderust_session__start_session"), Some("start_session")));
+        let folder = h.st.db.conv_get(&h.conv).unwrap().cwd.unwrap();
+        assert_eq!(card["session"], json!({"folder": folder, "worktree": false, "model": "claude-opus-5-5", "permission_mode": "default"}));
+        let tx = h.st.permissions.lock().remove(card["request_id"].as_str().unwrap()).unwrap();
+        tx.send(PermissionReply { decision: "once".into(), message: None }).unwrap();
+        finish(turn).await.unwrap();
+        let runs = h.cli.runs();
+        let run = &runs[0];
+        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["clauderust_session"])));
+        assert!(run.has(&["--allowedTools", "mcp__clauderust_session__send_message", "mcp__clauderust_session__list_sessions"]), "{:?}", run.args);
+        assert_eq!(run.answer("perm-list")["response"]["behavior"], "allow", "listing never asks");
+        assert_eq!(h.events("permission-request").len(), 1);
+        // the call made a session linked to this one
+        let r = &run.answer("mcp-1")["response"]["mcp_response"];
+        assert_eq!((r["id"].as_i64(), r["result"]["isError"].as_bool()), (Some(7), Some(false)));
+        let started: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let child = h.st.db.conv_get(started["id"].as_str().unwrap()).unwrap();
+        assert_eq!((child.parent_id.as_deref(), child.title.as_str(), child.options["engine"].as_str()), (Some(h.conv.as_str()), "Fix the tests", Some("claude-code")));
+        // its CLI: told how it was started, given the brief as no person's words
+        let crun = until("the child's turn", || h.cli.runs().into_iter().nth(1).filter(|r| r.exit.is_some())).await;
+        let prompt = &crun.args[crun.args.iter().position(|a| a == "--append-system-prompt").expect("a system note") + 1];
+        assert!(prompt.contains("<session_context>") && prompt.contains(&h.conv), "{prompt}");
+        assert_eq!(crun.first("user")["message"]["content"], text("make them pass"));
+        assert!(crun.first("user")["origin"].is_null(), "not typed by a person");
+        // its note continues the parent, again as no person's words
+        let prun = until("the parent's turn on the note", || h.cli.runs().into_iter().nth(2).filter(|r| r.exit.is_some())).await;
+        let said = prun.first("user");
+        assert!(said["origin"].is_null());
+        let block = said["message"]["content"][0]["text"].as_str().unwrap();
+        assert!(block.starts_with("<session-notes>") && block.contains(&format!("session=\"{}\"", child.id)) && block.contains("\nchild done\n"), "{block}");
+        until("the parent's answer", || (h.texts().last() == Some(&text("Noted."))).then_some(())).await;
+    });
+}
+
 /// A code session's turn whose Bash call the CLI asks permission for, answered `decision`: the answer the
 /// CLI got, the conversation afterwards and its options.
 fn permission_round_trip(decision: &str, message: Option<&str>) -> (Value, Vec<Message>, Value) {

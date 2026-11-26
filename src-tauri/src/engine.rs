@@ -91,10 +91,9 @@ impl PartialSaves {
     }
 }
 
-/// The app's own handle, for the engines that take it (the Claude Code CLI
-/// and sub-agents). shortcut: `None` only on the mock runtime of the turn
-/// loop's tests, which never reach them; make those engines generic over
-/// `Runtime` to drop this.
+/// The app's own handle, for sub-agents. shortcut: `None` only on the mock
+/// runtime of the turn loop's tests, which never reach them; make sub-agents
+/// generic over `Runtime` to drop this.
 fn wry_handle<R: Runtime>(app: &AppHandle<R>) -> Option<&AppHandle> {
     (app as &dyn std::any::Any).downcast_ref()
 }
@@ -204,6 +203,7 @@ pub async fn build_request_context(st: &AppState, conv: &Conversation, settings:
         code = Some(st.code_session(&conv.id, &cwd));
         tools.extend(codetools::definitions(eager));
         tools.push(crate::subagent::definition());
+        tools.extend(crate::sessions::definitions());
         tools.extend(models::web_tools(&model));
         prompts::code_system(&prompts::CodePromptInput {
             cwd: &cwd,
@@ -926,6 +926,7 @@ fn spawn_run<R: Runtime>(app: &AppHandle<R>, mut slot: RunSlot, parent_id: Strin
     let cancel = slot.cancel.clone();
     drop(slot);
     emit_state(app, &conv_id, true, None);
+    crate::sessions::changed(app, &st, &conv_id);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         use futures_util::FutureExt;
@@ -946,6 +947,7 @@ fn spawn_run<R: Runtime>(app: &AppHandle<R>, mut slot: RunSlot, parent_id: Strin
             crate::sidebar_cmds::turn_finished(&st, &conv_id);
         }
         emit_conv_updated(&app, &conv_id);
+        crate::sessions::turn_ended(&app, &st, &conv_id);
         notify_done(&app, &st, &conv_id, err.is_some());
         if res.is_ok() {
             crate::memory_synth::after_turn(&st, &conv_id);
@@ -997,6 +999,8 @@ fn attention_body(payload: &Value, tr: bool) -> String {
         (Some("question"), true) => "Claude’un size bir sorusu var.".into(),
         (Some("budget"), false) => format!("Paused: this turn reached its ${budget:.2} spending limit."),
         (Some("budget"), true) => format!("Duraklatıldı: bu tur ${budget:.2} harcama sınırına ulaştı."),
+        (Some("session"), false) => format!("Claude wants to start a session: {}", payload["input"]["title"].as_str().unwrap_or_default()),
+        (Some("session"), true) => format!("Claude bir oturum başlatmak istiyor: {}", payload["input"]["title"].as_str().unwrap_or_default()),
         (_, false) => format!("Claude wants to use {}{detail}", tool.unwrap_or("a tool")),
         (_, true) => match tool {
             Some(tool) => format!("Claude {tool} aracını kullanmak istiyor{detail}"),
@@ -1165,14 +1169,19 @@ fn is_overloaded(e: &AppError) -> bool {
     e.status() == 529 || e.kind() == "overloaded_error"
 }
 
-/// The user's instructions for one conversation (conversation menu), as a
-/// system-prompt block.
+/// The user's instructions for one conversation (conversation menu) and, in a
+/// session another session started, how it was started, as a system-prompt block.
 pub(crate) fn conversation_instructions(opts: &Value) -> Option<String> {
-    let ins = opts["instructions"].as_str().map(str::trim).filter(|s| !s.is_empty())?;
-    Some(format!(
-        "<conversation_instructions>\nThe user set these instructions for this conversation; follow them throughout:\n{}\n</conversation_instructions>",
-        crate::util::truncate_chars(ins, 8000)
-    ))
+    let ins = opts["instructions"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|ins| {
+        format!(
+            "<conversation_instructions>\nThe user set these instructions for this conversation; follow them throughout:\n{}\n</conversation_instructions>",
+            crate::util::truncate_chars(ins, 8000)
+        )
+    });
+    match (ins, crate::sessions::context_block(opts)) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Spending limit for one agent turn in this conversation (USD; 0 = none):
@@ -1200,7 +1209,6 @@ async fn run<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, 
             return run_oai(app, st, conv_id, parent, cancel).await;
         }
         if crate::claudecode::uses_cli(st, &conv).await {
-            let app = wry_handle(app).ok_or_else(|| AppError::msg("The Claude Code engine needs the app window."))?;
             return crate::claudecode::run(app, st, conv_id, parent, cancel).await;
         }
     }
@@ -1951,6 +1959,20 @@ async fn execute_tool<R: Runtime>(
     };
     let settings = st.settings.read().clone();
 
+    // sessions.rs: start one (through the card unless the mode allows), write to one, list them
+    if conv.kind == "code" && crate::sessions::NAMES.contains(&name) {
+        let mode = conv.options["permission_mode"].as_str().unwrap_or(&settings.code_permission_mode);
+        if name == "start_session" && crate::sessions::permission(mode) != Perm::Allow {
+            let payload = json!({"kind": "session", "tool": name, "input": input, "session": crate::sessions::preview(st, conv_id, input)});
+            let reply = ask_permission(app, st, conv_id, id, payload, live, renderer, am, cancel).await;
+            if reply.as_ref().map(|r| r.decision.as_str()) != Some("once") {
+                return (denial(&reply), true);
+            }
+        }
+        let (text, failed) = crate::sessions::call_tool(app, st, conv_id, name, input).await;
+        return (text_block(text), failed);
+    }
+
     if let (true, Some(session)) = (codetools::is_code_tool(name), rc.code.as_ref()) {
         let mode = conv.options["permission_mode"]
             .as_str()
@@ -2260,6 +2282,9 @@ mod tests {
         assert_eq!(attention_body(&json!({}), false), "Claude wants to use a tool");
         assert_eq!(attention_body(&json!({"kind": "budget", "budget": 2.5}), true), "Duraklatıldı: bu tur $2.50 harcama sınırına ulaştı.");
         assert_eq!(attention_body(&json!({"kind": "budget", "budget": 2.5}), false), "Paused: this turn reached its $2.50 spending limit.");
+        let session = json!({"kind": "session", "tool": "start_session", "input": {"title": "Fix the tests"}});
+        assert_eq!(attention_body(&session, false), "Claude wants to start a session: Fix the tests");
+        assert_eq!(attention_body(&session, true), "Claude bir oturum başlatmak istiyor: Fix the tests");
         for kind in ["plan", "question"] {
             assert_ne!(attention_body(&json!({"kind": kind}), true), attention_body(&json!({"kind": kind}), false));
         }
@@ -2667,6 +2692,11 @@ mod tests {
         assert_eq!(conversation_instructions(&json!({"instructions": "  "})), None);
         let b = conversation_instructions(&json!({"instructions": "Answer in Turkish."})).unwrap();
         assert!(b.starts_with("<conversation_instructions>") && b.contains("Answer in Turkish.") && b.ends_with("</conversation_instructions>"));
+        let spawn = json!({"parent": "p", "parent_title": "Lead", "depth": 1});
+        let b = conversation_instructions(&json!({"spawn": spawn})).unwrap();
+        assert!(b.starts_with("<session_context>") && b.ends_with("</session_context>"), "{b}");
+        let b = conversation_instructions(&json!({"instructions": "Answer in Turkish.", "spawn": spawn})).unwrap();
+        assert!(b.starts_with("<conversation_instructions>") && b.contains("</conversation_instructions>\n\n<session_context>") && b.ends_with("</session_context>"), "{b}");
     }
 
     #[test]

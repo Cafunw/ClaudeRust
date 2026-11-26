@@ -314,11 +314,15 @@ pub async fn list_conversations(state: St<'_>, kind: Option<String>, project_id:
     let out: Vec<Value> = list
         .into_iter()
         .map(|c| {
+            // a session another started: its state, shown under its title in the sidebar's tree
+            let state = c.parent_id.as_ref().map(|_| crate::sessions::state_of(&st, &c));
             json!({
+                "state": state,
                 "id": c.id, "kind": c.kind, "title": c.title, "model": c.model,
                 "project_id": c.project_id, "cwd": c.cwd, "starred": c.starred,
                 "created_at": c.created_at, "updated_at": c.updated_at,
                 "pinned_at": c.pinned_at, "archived_at": c.archived_at, "unread": c.unread, "section_id": c.section_id,
+                "parent_id": c.parent_id,
                 "running": running.contains(&c.id),
                 "engine": c.options["engine"],
                 "instructions": c.options["instructions"],
@@ -417,7 +421,21 @@ fn create_conversation_inner(st: &AppState, req: NewConversation) -> AppResult<c
         }
         code_cwd = Some(cwd);
     }
-    st.db.conv_create(&kind, &model, req.project_id.as_deref(), code_cwd.as_deref().or(req.cwd.as_deref()), &options)
+    let mut conv = st.db.conv_create(&kind, &model, req.project_id.as_deref(), code_cwd.as_deref().or(req.cwd.as_deref()), &options)?;
+    // a session started by another (sessions.rs): linked and named before its first turn can end
+    if let Some(parent) = options["spawn"]["parent"].as_str() {
+        let title = options["spawn"]["title"].as_str().unwrap_or_default();
+        if let Err(e) = st.db.conv_set_parent(&conv.id, Some(parent)).and_then(|_| st.db.conv_set_title(&conv.id, title)) {
+            let _ = st.db.conv_delete(&conv.id);
+            if options["worktree"].is_object() {
+                let _ = crate::worktree::remove(&options["worktree"]);
+            }
+            return Err(e);
+        }
+        conv.parent_id = Some(parent.to_string());
+        conv.title = title.to_string();
+    }
+    Ok(conv)
 }
 
 #[tauri::command]
@@ -460,6 +478,10 @@ pub struct SendReq {
     /// away (`engine::continue_reply`): no new message.
     #[serde(default)]
     pub continue_reply: bool,
+    /// Set by sessions.rs, never by the UI: the message is a started session's brief or a delivery of notes
+    /// (stored as `meta.session_note`).
+    #[serde(skip)]
+    pub note: Option<Value>,
 }
 
 #[tauri::command]
@@ -658,6 +680,17 @@ async fn send_into<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv: &cr
     });
     if req.research {
         meta["research"] = json!(true);
+    }
+    // a brief or a delivery from sessions.rs; else the person's message takes what linked sessions left waiting
+    match &req.note {
+        Some(note) => meta["session_note"] = note.clone(),
+        None if conv.kind == "code" => {
+            if let Some((block, items)) = crate::sessions::for_user_message(st, &conv) {
+                content.insert(0, block);
+                meta["session_note"] = json!({"items": items, "with_message": true});
+            }
+        }
+        None => {}
     }
     // A /compact summary made at this point of the conversation applies to
     // the message that follows it.
@@ -2540,6 +2573,12 @@ pub async fn subagents_list(state: St<'_>, conversation_id: String) -> AppResult
     Ok(json!(state.subagents.list(&conversation_id)))
 }
 
+/// The session that started this one and the sessions it started (sessions.rs): `{parent, children}`.
+#[tauri::command]
+pub async fn sessions_family(state: St<'_>, conversation_id: String) -> AppResult<Value> {
+    crate::sessions::family(state.inner(), &conversation_id)
+}
+
 #[tauri::command]
 pub async fn subagent_output(state: St<'_>, id: String) -> AppResult<String> {
     state.subagents.log(&id).ok_or_else(|| AppError::coded("subagent_gone", Value::Null, "This sub-agent is gone."))
@@ -2729,6 +2768,7 @@ pub async fn run_routine(app: &AppHandle, st: &Arc<AppState>, r: &crate::routine
         edit: false,
         research: false,
         continue_reply: false,
+        note: None,
     };
     let v = send_message_inner(app, st.clone(), req).await?;
     let id = v["conversation_id"].as_str().unwrap_or_default().to_string();
@@ -2833,7 +2873,7 @@ pub async fn watch_start(app: AppHandle, state: St<'_>, conversation_id: String,
         let text = watch_fix_prompt(&summary);
         let (st2, app2, conv2) = (st_fix.clone(), app_fix.clone(), conv_fix.clone());
         tauri::async_runtime::spawn(async move {
-            let req = SendReq { conversation_id: Some(conv2), new_conversation: None, text, attachment_ids: vec![], parent_id: None, edit: false, research: false, continue_reply: false };
+            let req = SendReq { conversation_id: Some(conv2), new_conversation: None, text, attachment_ids: vec![], parent_id: None, edit: false, research: false, continue_reply: false, note: None };
             let _ = send_message_inner(&app2, st2, req).await;
         });
     });

@@ -20,6 +20,41 @@ export function groupConversations(convs, sections) {
   };
 }
 
+/** `list` with each session Claude started right after its parent, when the
+ *  parent is in `list` too: [{c, depth, last, rail}], children by `created_at`,
+ *  grandchildren after their parent; the rest where they were, at depth 0.
+ *  `last`: no more sessions of the same parent follow (the tree line ends there);
+ *  `rail`: the line of the parent's own parent runs on beside it (more of its
+ *  parent's siblings follow). */
+export function nestChildren(list) {
+  const ids = new Set(list.map((c) => c.id));
+  const nested = (c) => !!c.parent_id && c.parent_id !== c.id && ids.has(c.parent_id);
+  const kids = new Map();
+  for (const c of list) if (nested(c)) kids.set(c.parent_id, [...(kids.get(c.parent_id) || []), c]);
+  for (const k of kids.values()) k.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+  const out = [];
+  const seen = new Set();
+  // shortcut: one outer line (`rail`) is enough while sessions nest two levels deep (sessions.rs MAX_DEPTH)
+  const put = (c, depth, last = false, rail = false) => {
+    if (seen.has(c.id)) return;
+    seen.add(c.id);
+    out.push({ c, depth, last, rail });
+    const k = (kids.get(c.id) || []).filter((x) => !seen.has(x.id));
+    k.forEach((x, i) => put(x, depth + 1, i === k.length - 1, depth >= 1 && !last));
+  };
+  for (const c of list) if (!nested(c)) put(c, 0);
+  // parents that point at each other (no root among them): drawn from where the first one was
+  for (const c of list) put(c, 0);
+  return out;
+}
+
+/** What a row shows under its title: a Code session's folder, or, for a session Claude started in its
+ *  parent's folder (`parent`), its state in words (`state`) instead of the same folder again. */
+export function rowSub(c, parent, state = '') {
+  if (parent && c.cwd && c.cwd === parent.cwd) return { text: state, state: true };
+  return { text: c.kind === 'code' && c.cwd ? c.cwd.split(/[\\/]/).filter(Boolean).pop() || c.cwd : '', state: false };
+}
+
 /** Where a conversation dropped on `zone` (a drop zone's section id, '' for
  *  outside any section, undefined for no zone) goes: a section id, null to
  *  take it out of its section, or undefined when nothing changes. */

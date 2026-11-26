@@ -1267,6 +1267,14 @@ impl From<ChatTools> for SdkTools {
     }
 }
 
+/// What a code session's CLI gets from the app besides its own tools: the session tools (sessions.rs) over its
+/// stdio, and the `--allowedTools` entries of the two that never ask (`start_session` asks unless the mode allows).
+fn code_sdk_tools() -> (Arc<SdkTools>, Vec<String>) {
+    let tools = chat_tools(crate::sessions::mcp_tools());
+    let allowed = tools.iter().filter(|(.., t)| t.name != "start_session").map(|(s, n, _)| format!("mcp__{s}__{n}")).collect();
+    (Arc::new(SdkTools::from(tools)), allowed)
+}
+
 /// The app's own tools (past chats, project search, `load_tools`): read-only, run without asking.
 fn app_tool(api_name: &str) -> bool {
     crate::past_chats::NAMES.contains(&api_name) || crate::project_search::is_tool(api_name) || api_name == crate::tool_load::LOAD_TOOL
@@ -1299,7 +1307,14 @@ fn sdk_mcp_reply(tools: &SdkTools, server: &str, msg: &Value) -> Option<Value> {
         "initialize" => json!({"protocolVersion": msg["params"]["protocolVersion"], "capabilities": {"tools": {"listChanged": true}}, "serverInfo": {"name": server, "version": env!("CARGO_PKG_VERSION")}}),
         "tools/list" => {
             let unloaded = tools.unloaded.lock();
-            let list: Vec<Value> = tools.tools.iter().filter(|(s, _, t)| s == server && !unloaded.contains(&t.api_name)).map(|(_, n, t)| json!({"name": n, "description": t.description, "inputSchema": t.input_schema})).collect();
+            let mut list: Vec<Value> = tools.tools.iter().filter(|(s, _, t)| s == server && !unloaded.contains(&t.api_name)).map(|(_, n, t)| json!({"name": n, "description": t.description, "inputSchema": t.input_schema})).collect();
+            // a code session's CLI defers MCP tools behind its ToolSearch (only their names are in the prompt); the
+            // session tools are sent in full, as Claude Desktop's own are (probed on Claude Code 2.1.326)
+            if server == crate::sessions::SERVER {
+                for t in &mut list {
+                    t["_meta"] = json!({"anthropic/alwaysLoad": true});
+                }
+            }
             tools.lists.fetch_add(1, Ordering::SeqCst);
             tools.listed.notify_waiters();
             json!({"tools": list})
@@ -1561,8 +1576,8 @@ async fn launch(st: &AppState, conv: &crate::db::Conversation, settings: &crate:
         args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
     }
     let opt_strs = |key: &str| -> Vec<String> { conv.options[key].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect() };
-    let mut sdk_tools: Arc<SdkTools> = Arc::default();
-    let mut chat_allowed: Vec<String> = vec![];
+    let sdk_tools: Arc<SdkTools>;
+    let chat_allowed: Vec<String>;
     let mut project_files: Vec<Value> = vec![];
     let mut system = String::new();
     if chat {
@@ -1590,9 +1605,12 @@ async fn launch(st: &AppState, conv: &crate::db::Conversation, settings: &crate:
         chat_allowed = allowed;
         let unloaded = rc.mcp_names.keys().filter(|n| !offered(n)).cloned().collect();
         sdk_tools = Arc::new(SdkTools { tools, mcp: rc.mcp_names.keys().cloned().collect(), unloaded: parking_lot::Mutex::new(unloaded), ..Default::default() });
-    } else if let Some(block) = crate::engine::conversation_instructions(&conv.options) {
-        args.push("--append-system-prompt".into());
-        args.push(block);
+    } else {
+        if let Some(block) = crate::engine::conversation_instructions(&conv.options) {
+            args.push("--append-system-prompt".into());
+            args.push(block);
+        }
+        (sdk_tools, chat_allowed) = code_sdk_tools();
     }
     let budget = crate::engine::turn_budget(conv, settings);
     if budget > 0.0 {
@@ -1799,7 +1817,9 @@ async fn run_once<R: Runtime>(
     // A person typed it: the CLI then honours what only a person may type, such as the "ultracode"
     // keyword. Not over a replayed conversation, whose earlier words aren't this message's.
     let message = if continuing { continue_request(&user.content) } else { user.content.clone() };
-    let first_line = first_input_line(&message, files, &history, !chat && !with_history && !continuing);
+    // nor a started session's brief or a delivery of notes (sessions.rs): no person typed those
+    let human = !chat && !with_history && !continuing && user.meta["session_note"].is_null();
+    let first_line = first_input_line(&message, files, &history, human);
     if let Some(last) = replay_lines.back_mut() {
         last.push(first_line);
     }
@@ -2012,7 +2032,11 @@ async fn run_once<R: Runtime>(
                 };
                 parent = mid;
                 let blocks: Vec<Value> = msg.content.as_array().cloned().unwrap_or_default().into_iter().filter(|b| !is_reminder(b)).collect();
-                write_line(&mut stdin, &json!({"type": "user", "message": {"role": "user", "content": blocks}, "parent_tool_use_id": null, "session_id": "", "origin": {"kind": "human"}})).await;
+                let mut line = json!({"type": "user", "message": {"role": "user", "content": blocks}, "parent_tool_use_id": null, "session_id": ""});
+                if msg.meta["session_note"].is_null() {
+                    line["origin"] = json!({"kind": "human"});
+                }
+                write_line(&mut stdin, &line).await;
                 result = None;
                 result_at = None;
                 idle = false;
@@ -2234,14 +2258,23 @@ async fn run_once<R: Runtime>(
                         let input = req["input"].clone();
                         let tool_use_id = req["tool_use_id"].as_str().unwrap_or("").to_string();
                         let mcp_tool = sdk_tools.tools.iter().find(|(s, n, _)| tool == format!("mcp__{s}__{n}")).map(|(.., t)| t);
+                        // the session tools (sessions.rs): a card of their own
+                        let ours = mcp_tool.filter(|t| t.server == crate::sessions::SERVER);
                         let kind = match tool.as_str() {
                             "ExitPlanMode" => "plan",
                             "AskUserQuestion" => "question",
+                            _ if ours.is_some() => "session",
                             _ if mcp_tool.is_some() => "mcp",
                             _ => "code",
                         };
                         // Auto mode: approve safe requests without asking.
                         let mode_now = st.db.conv_get(conv_id).ok().and_then(|c| c.options["permission_mode"].as_str().map(String::from)).unwrap_or_default();
+                        // starting a session asks unless the mode allows it; writing to one and listing them never ask
+                        if ours.is_some_and(|t| t.name != "start_session" || crate::sessions::permission(&mode_now) == crate::codetools::Perm::Allow) {
+                            write_line(&mut stdin, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                                "response": {"behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id}}})).await;
+                            continue;
+                        }
                         if mode_now == "auto" && tool != "ExitPlanMode" {
                             let mut sess = crate::codetools::CodeSession::new(PathBuf::from(&cwd));
                             // the CLI's Bash is bash on Windows too, where `\` escapes (`.\./x` is `../x`)
@@ -2264,13 +2297,17 @@ async fn run_once<R: Runtime>(
                         let req_id = new_id();
                         let (tx, rx) = oneshot::channel::<PermissionReply>();
                         st.permissions.lock().insert(req_id.clone(), tx);
-                        let payload = json!({
+                        let mut payload = json!({
                             "kind": kind, "tool": tool, "input": input, "diff": diff, "cwd": cwd,
                             "request_id": req_id, "conversation_id": conv_id, "tool_use_id": tool_use_id,
                             "description": req["description"],
                             "server": mcp_tool.map(|t| &t.server), "tool_name": mcp_tool.map(|t| &t.name),
                         });
-                        let mcp_key = mcp_tool.map(|t| format!("{}/{}", t.server, t.name));
+                        if ours.is_some() {
+                            payload["session"] = crate::sessions::preview(st, conv_id, &input);
+                        }
+                        // (no "Always allow" for starting sessions)
+                        let mcp_key = mcp_tool.filter(|_| ours.is_none()).map(|t| format!("{}/{}", t.server, t.name));
                         st.pending_perms.lock().insert(req_id.clone(), payload.clone());
                         awaiting.insert(tool_use_id.clone(), "awaiting_permission".into());
                         open_perms.insert(rid_key(&rid), (req_id.clone(), tool_use_id.clone()));
@@ -2291,6 +2328,17 @@ async fn run_once<R: Runtime>(
                     } else if req["subtype"] == "mcp_message" {
                         let server = req["server_name"].as_str().unwrap_or("").to_string();
                         let msg = req["message"].clone();
+                        if server == crate::sessions::SERVER && msg["method"] == "tools/call" {
+                            // no Stop here: a start cut half way could leave a session without its brief (it takes well under a second)
+                            let (app, st, tx, conv_id) = (app.clone(), st.clone(), out_tx.clone(), conv_id.to_string());
+                            tokio::spawn(async move {
+                                let name = msg["params"]["name"].as_str().unwrap_or_default();
+                                let (text, failed) = crate::sessions::call_tool(&app, &st, &conv_id, name, &msg["params"]["arguments"]).await;
+                                let r = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}});
+                                let _ = tx.send(mcp_response(&rid, r));
+                            });
+                            continue;
+                        }
                         match sdk_mcp_reply(&sdk_tools, &server, &msg) {
                             Some(r) => write_line(&mut stdin, &mcp_response(&rid, r)).await,
                             // a tool call can take minutes: beside the loop, which keeps answering
@@ -2974,6 +3022,21 @@ mod tests {
             server: server.into(), name: name.into(), api_name: crate::mcp::api_tool_name(server, name), title: None,
             description: format!("{name} of {server}"), input_schema: json!({"type": "object"}), read_only: false,
         }
+    }
+
+    #[test]
+    fn a_code_session_hosts_the_session_tools_and_only_starting_one_asks() {
+        let (tools, allowed) = code_sdk_tools();
+        let names: Vec<(&str, &str)> = tools.tools.iter().map(|(s, n, _)| (s.as_str(), n.as_str())).collect();
+        assert_eq!(names, vec![("clauderust_session", "start_session"), ("clauderust_session", "send_message"), ("clauderust_session", "list_sessions")]);
+        assert_eq!(allowed, vec!["mcp__clauderust_session__send_message".to_string(), "mcp__clauderust_session__list_sessions".to_string()]);
+        let listed = sdk_mcp_reply(&tools, "clauderust_session", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        assert_eq!(listed["result"]["tools"][0]["inputSchema"]["required"], json!(["title", "brief"]));
+        assert!(listed["result"]["tools"].as_array().unwrap().iter().all(|t| t["_meta"]["anthropic/alwaysLoad"] == true), "not deferred behind ToolSearch");
+        let chat = SdkTools::from(chat_tools(crate::past_chats::mcp_tools()));
+        let listed = sdk_mcp_reply(&chat, crate::past_chats::SERVER, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        assert!(listed["result"]["tools"][0]["_meta"].is_null(), "only the session tools");
+        assert!(sdk_mcp_reply(&tools, "clauderust_session", &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call"})).is_none(), "a call runs beside the loop");
     }
 
     #[test]

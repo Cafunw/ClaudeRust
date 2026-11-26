@@ -891,6 +891,12 @@ const en = {
   sk_filter: 'Filter skills', sk_no_match: 'No skill matches “{q}”.', sk_group_plugin: 'From plugins', sk_more: 'Show more', sk_less: 'Show less',
   add_connectors: 'Add connectors…', manage_connectors: 'Manage connectors', more_actions: 'More actions',
   composer_label: 'Message to Claude',
+  sess_start_q: 'Start a new session?', sess_start: 'Start session', sess_do_here: 'Do it here',
+  sess_where_same: 'In this folder', sess_where_worktree: 'In its own worktree', sess_where_setting: 'Worktree as set in Settings',
+  sess_brief: 'Brief', sess_label: 'Session', sess_open: 'Open', sess_stop: 'Stop',
+  sess_state_starting: 'Starting…', sess_state_idle: 'Idle', sess_state_failed: 'Failed', sess_state_stopped: 'Stopped', sess_state_archived: 'Archived',
+  sess_started_by: 'Started by {title}', sess_task_from: 'Task from {title}', sess_note_from: 'Note from {title}', sess_message_from: 'Message from {title}',
+  sess_sent: 'Sent a message', sess_listed: 'Listed sessions', sess_gone: 'This session was deleted.',
 };
 
 const tr = {
@@ -1784,6 +1790,12 @@ const tr = {
   sk_filter: 'Becerileri süz', sk_no_match: '“{q}” ile eşleşen beceri yok.', sk_group_plugin: 'Eklentilerden', sk_more: 'Devamını göster', sk_less: 'Daha az göster',
   add_connectors: 'Bağlayıcı ekle…', manage_connectors: 'Bağlayıcıları yönet', more_actions: 'Diğer işlemler',
   composer_label: 'Claude’a mesaj',
+  sess_start_q: 'Yeni bir oturum başlatılsın mı?', sess_start: 'Oturumu başlat', sess_do_here: 'Burada yap',
+  sess_where_same: 'Bu klasörde', sess_where_worktree: "Kendi worktree'sinde", sess_where_setting: "Worktree, Ayarlar'daki gibi",
+  sess_brief: 'Görev tanımı', sess_label: 'Oturum', sess_open: 'Aç', sess_stop: 'Durdur',
+  sess_state_starting: 'Başlıyor…', sess_state_idle: 'Boşta', sess_state_failed: 'Başarısız oldu', sess_state_stopped: 'Durduruldu', sess_state_archived: 'Arşivlendi',
+  sess_started_by: 'Başlatan: {title}', sess_task_from: '{title} oturumundan görev', sess_note_from: '{title} oturumundan not', sess_message_from: '{title} oturumundan mesaj',
+  sess_sent: 'Mesaj gönderildi', sess_listed: 'Oturumlar listelendi', sess_gone: 'Bu oturum silindi.',
 };
 
 const dicts = { en, tr };

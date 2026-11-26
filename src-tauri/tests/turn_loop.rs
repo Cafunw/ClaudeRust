@@ -203,7 +203,7 @@ fn stalled(body: &Value) -> Reply {
 
 type Events = Arc<Mutex<Vec<(String, Value)>>>;
 
-const EVENTS: [&str; 7] = ["generation-state", "turn", "permission-request", "permission-resolved", "conversation-updated", "generation-retry", "research-progress"];
+const EVENTS: [&str; 8] = ["generation-state", "turn", "permission-request", "permission-resolved", "conversation-updated", "generation-retry", "research-progress", "sessions-changed"];
 
 struct Harness {
     app: tauri::App<MockRuntime>,
@@ -237,6 +237,10 @@ impl Harness {
             std::env::set_var("NO_PROXY", "127.0.0.1");
             // a fake key: the app's keyring is never read
             std::env::set_var("CLAUDERUST_API_KEY", "test-key");
+            // a code session reads Claude Code's folder (hooks, memory): an empty one, not the person's
+            let cc = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("turn-claude-config");
+            std::fs::create_dir_all(&cc).unwrap();
+            std::env::set_var("CLAUDE_CONFIG_DIR", cc);
         });
         let st = Arc::new(AppState::new(db, dir.clone(), dir.join("mcp.json")));
         {
@@ -1125,5 +1129,111 @@ fn a_switched_off_tool_is_neither_listed_nor_loadable() {
         let sent = api.streams();
         assert!(!offered(&sent[0]).iter().any(|n| n == "load_tools" || n == "web__echo"), "{:?}", offered(&sent[0]));
         assert!(!sent[0]["system"].to_string().contains("web__echo"));
+    });
+}
+
+// ------------------------------------------------------------- sessions that start sessions
+
+/// A started session (its system note says so) answers "child done"; the parent asks to start one, says "Started
+/// it." to the tool's result and "Noted: <the note>" to a delivery of notes.
+fn sessions_script(b: &Value) -> Reply {
+    if b["system"].to_string().contains("<session_context>") {
+        return Reply::Stream(reply(b, vec![text_block(0, &["child done"])], "end_turn"));
+    }
+    let content = b["messages"].as_array().unwrap().last().unwrap()["content"].as_array().cloned().unwrap_or_default();
+    if content.iter().any(|c| c["type"] == "tool_result") {
+        return Reply::Stream(reply(b, vec![text_block(0, &["Started it."])], "end_turn"));
+    }
+    if let Some(n) = content.iter().filter_map(|c| c["text"].as_str()).find(|t| t.starts_with("<session-notes>")) {
+        let body = n.lines().nth(3).unwrap_or_default().to_string();
+        return Reply::Stream(reply(b, vec![text_block(0, &["Noted: ", &body])], "end_turn"));
+    }
+    let input = json!({"title": "Fix the tests", "brief": "make them pass", "permission_mode": "bypassPermissions", "worktree": false});
+    Reply::Stream(reply(b, vec![tool_block(0, "toolu_s", "start_session", &input)], "tool_use"))
+}
+
+/// A Code session on the built-in agent, in permission mode `mode`, in a folder outside any repository.
+fn code_session(api: &Api, mode: &str) -> Harness {
+    let mut h = chat(api);
+    {
+        let mut s = h.st.settings.write();
+        s.code_checkpoints = false;
+        s.code_worktree = "never".into();
+    }
+    let folder = std::env::temp_dir().join(format!("cr-turn-code-{}", clauderust_lib::util::new_id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let c = h.st.db.conv_create("code", "claude-opus-5-5", None, Some(&folder.to_string_lossy()), &json!({"engine": "builtin", "permission_mode": mode})).unwrap();
+    h.st.db.conv_set_title(&c.id, "Lead").unwrap();
+    h.conv = c.id;
+    h
+}
+
+fn last_text(path: &[Message]) -> String {
+    path.last().map(|m| m.content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect()).unwrap_or_default()
+}
+
+#[test]
+fn a_code_session_starts_a_session_and_its_note_continues_the_idle_parent() {
+    block_on(async {
+        let api = api(sessions_script).await;
+        let h = code_session(&api, "bypassPermissions");
+        let folder = h.st.db.conv_get(&h.conv).unwrap().cwd.unwrap();
+        h.send("Split the tests off");
+        assert_eq!(h.ended().await["error"], Value::Null);
+        assert!(h.events("permission-request").is_empty(), "bypassPermissions starts it at once");
+        let sent = api.streams();
+        assert!(offered(&sent[0]).iter().any(|n| n == "start_session") && offered(&sent[0]).iter().any(|n| n == "list_sessions"));
+        // the child: linked, named, clamped, and given the brief
+        let kids = h.st.db.conv_children(&h.conv).unwrap();
+        assert_eq!(kids.len(), 1);
+        let k = &kids[0];
+        assert_eq!((k.kind.as_str(), k.title.as_str(), k.parent_id.as_deref(), k.cwd.as_deref()), ("code", "Fix the tests", Some(h.conv.as_str()), Some(folder.as_str())));
+        assert_eq!(k.options["spawn"], json!({"parent": h.conv, "parent_title": "Lead", "depth": 1, "name": "fix-the-tests", "title": "Fix the tests"}));
+        assert_eq!((k.options["permission_mode"].as_str(), k.options["engine"].as_str()), (Some("bypassPermissions"), Some("builtin")));
+        let result = h.path()[2].content[0]["content"][0]["text"].as_str().unwrap().to_string();
+        let r: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!((r["id"].as_str(), r["name"].as_str(), r["state"].as_str()), (Some(k.id.as_str()), Some("fix-the-tests"), Some("working")));
+        // the child's turn ran on its own brief, and its note came back as a new turn of the parent's
+        let path = until("the parent's turn on the note", || {
+            let p = h.path();
+            last_text(&p).starts_with("Noted:").then_some(p)
+        })
+        .await;
+        assert_eq!(last_text(&path), "Noted: child done");
+        let note = &path[path.len() - 2];
+        assert_eq!(note.role, "user");
+        let items = note.meta["session_note"]["items"].as_array().unwrap();
+        assert_eq!((items[0]["from"].as_str(), items[0]["kind"].as_str(), items[0]["state"].as_str(), items[0]["text"].as_str()), (Some(k.id.as_str()), Some("turn_ended"), Some("idle"), Some("child done")));
+        let child_path = h.st.db.path_to(&h.st.db.conv_get(&k.id).unwrap().current_leaf.unwrap()).unwrap();
+        assert_eq!(child_path[0].meta["session_note"], json!({"kind": "brief", "from": h.conv, "title": "Lead"}));
+        assert_eq!(last_text(&child_path[..1]), "make them pass");
+        let sent = api.streams();
+        assert!(sent.iter().any(|b| b["system"].to_string().contains("<session_context>") && b["messages"][0]["content"].to_string().contains("make them pass")));
+        let parent = h.st.db.conv_get(&h.conv).unwrap();
+        assert_eq!((parent.options["session_auto"].as_u64(), parent.options["session_inbox"].clone()), (Some(1), json!([])));
+        assert!(!h.events("sessions-changed").is_empty(), "the UI hears of the child");
+        let _ = std::fs::remove_dir_all(folder);
+    });
+}
+
+#[test]
+fn a_start_in_default_mode_asks_first_and_do_it_here_refuses_it() {
+    block_on(async {
+        let api = api(sessions_script).await;
+        let h = code_session(&api, "default");
+        let folder = h.st.db.conv_get(&h.conv).unwrap().cwd.unwrap();
+        h.send("Split the tests off");
+        let ask = until("the card", || h.events("permission-request").pop()).await;
+        assert_eq!((ask["kind"].as_str(), ask["tool"].as_str(), ask["input"]["title"].as_str()), (Some("session"), Some("start_session"), Some("Fix the tests")));
+        assert_eq!(ask["session"], json!({"folder": folder, "worktree": false, "model": "claude-opus-5-5", "permission_mode": "default"}), "clamped to the caller's mode");
+        let here = "The person wants this done here, in this session, instead of in a new one.";
+        let tx = h.st.permissions.lock().remove(ask["request_id"].as_str().unwrap()).unwrap();
+        tx.send(PermissionReply { decision: "deny".into(), message: Some(here.into()) }).unwrap();
+        assert_eq!(h.ended().await["error"], Value::Null);
+        assert!(h.st.db.conv_children(&h.conv).unwrap().is_empty(), "no session");
+        let result = &h.path()[2].content[0];
+        assert_eq!(result["is_error"], true);
+        assert!(result["content"][0]["text"].as_str().unwrap().contains(here), "{result}");
+        let _ = std::fs::remove_dir_all(folder);
     });
 }

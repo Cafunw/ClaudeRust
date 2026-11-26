@@ -65,6 +65,8 @@ pub struct Conversation {
     /// A turn finished while another conversation was open.
     pub unread: bool,
     pub section_id: Option<String>,
+    /// The session that started this one (sessions.rs); unlinked when it is deleted.
+    pub parent_id: Option<String>,
 }
 
 /// A user-made sidebar section (a "group" in the Code tab) of `kind` chats or code sessions.
@@ -261,6 +263,9 @@ const MIGRATIONS: &[&str] = &[
     // again (files added before this, or another way, have no row)
     "CREATE TABLE project_file_sources (file_id TEXT PRIMARY KEY REFERENCES project_files(id) ON DELETE CASCADE,
        url TEXT NOT NULL, path TEXT NOT NULL, sha TEXT NOT NULL);",
+    // 7: a session started by another session (sessions.rs); deleting the parent unlinks its sessions
+    "ALTER TABLE conversations ADD COLUMN parent_id TEXT REFERENCES conversations(id) ON DELETE SET NULL;
+     CREATE INDEX idx_conv_parent ON conversations(parent_id) WHERE parent_id IS NOT NULL;",
 ];
 
 fn conv_from_row(r: &Row) -> rusqlite::Result<Conversation> {
@@ -282,6 +287,7 @@ fn conv_from_row(r: &Row) -> rusqlite::Result<Conversation> {
         archived_at: r.get("archived_at")?,
         unread: r.get("unread")?,
         section_id: r.get("section_id")?,
+        parent_id: r.get("parent_id")?,
     })
 }
 
@@ -587,6 +593,19 @@ impl Db {
             .lock()
             .execute("UPDATE conversations SET title=?2 WHERE id=?1", params![id, title])?;
         Ok(())
+    }
+
+    pub fn conv_set_parent(&self, id: &str, parent: Option<&str>) -> AppResult<()> {
+        self.conn.lock().execute("UPDATE conversations SET parent_id=?2 WHERE id=?1", params![id, parent])?;
+        Ok(())
+    }
+
+    /// The sessions `parent` started, oldest first (archived and incognito ones too).
+    pub fn conv_children(&self, parent: &str) -> AppResult<Vec<Conversation>> {
+        let c = self.read_conn();
+        let mut st = c.prepare_cached("SELECT * FROM conversations WHERE parent_id=?1 ORDER BY created_at, rowid")?;
+        let rows = st.query_map([parent], conv_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn conv_set_starred(&self, id: &str, starred: bool) -> AppResult<()> {
@@ -1702,14 +1721,22 @@ mod tests {
         let path = dir.join("t.db");
         let file = |id: &str, p: &str| ProjectFile { id: id.into(), project_id: p.into(), name: format!("b/{id}.md"), mime: "text/markdown".into(), size: 1, kind: "text".into(), data: "x".into(), created_at: 1 };
         // a database from before sources were kept: version 5, with a project file
-        let p = {
-            let db = Db::open(&path).unwrap();
-            let p = db.project_create("P", "").unwrap();
-            db.project_file_add(&file("old", &p.id)).unwrap();
-            db.conn.lock().execute_batch("DROP TABLE project_file_sources; PRAGMA user_version = 5;").unwrap();
-            p
-        };
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            for m in &MIGRATIONS[..4] {
+                c.execute_batch(m).unwrap();
+            }
+            c.execute_batch(
+                "PRAGMA user_version = 5;
+                 INSERT INTO projects(id,name,created_at,updated_at) VALUES('p1','P',1,1);
+                 INSERT INTO project_files(id,project_id,name,mime,size,kind,data,created_at) VALUES('old','p1','b/old.md','text/markdown',1,'text','x',1);",
+            )
+            .unwrap();
+        }
+        let p = Project { id: "p1".into(), name: "P".into(), description: String::new(), instructions: String::new(), starred: false, created_at: 1, updated_at: 1 };
         let db = Db::open(&path).unwrap();
+        assert_eq!(db.project_files(&p.id).unwrap().len(), 1);
         assert!(db.project_file_sources(&p.id).unwrap().is_empty(), "an older file has no source");
         db.project_file_add(&file("new", &p.id)).unwrap();
         let mut s = FileSource { file_id: "new".into(), url: "https://github.com/a/b".into(), path: "new.md".into(), sha: "1".repeat(40) };
@@ -2049,6 +2076,25 @@ mod tests {
         assert_eq!(db.conv_get(&code.id).unwrap().section_id.as_deref(), Some(g.id.as_str()));
         db.conv_set_section(&code.id, None).unwrap();
         assert!(db.conv_get(&code.id).unwrap().section_id.is_none());
+    }
+
+    #[test]
+    fn a_started_session_is_linked_to_its_parent_and_unlinked_when_it_goes() {
+        let db = Db::open_in_memory().unwrap();
+        let p = db.conv_create("code", "m", None, Some("/p"), &json!({})).unwrap();
+        let a = db.conv_create("code", "m", None, Some("/p"), &json!({})).unwrap();
+        let b = db.conv_create("code", "m", None, Some("/p"), &json!({})).unwrap();
+        assert!(db.conv_get(&a.id).unwrap().parent_id.is_none());
+        db.conv_set_parent(&b.id, Some(&p.id)).unwrap();
+        db.conv_set_parent(&a.id, Some(&p.id)).unwrap();
+        assert_eq!(db.conv_get(&a.id).unwrap().parent_id.as_deref(), Some(p.id.as_str()));
+        let ids = |v: Vec<Conversation>| v.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(db.conv_children(&p.id).unwrap()), vec![a.id.clone(), b.id.clone()], "oldest first");
+        assert!(db.conv_set_parent(&a.id, Some("gone")).is_err(), "only a real conversation");
+        db.conv_set_parent(&b.id, None).unwrap();
+        assert_eq!(ids(db.conv_children(&p.id).unwrap()), vec![a.id.clone()]);
+        db.conv_delete(&p.id).unwrap();
+        assert!(db.conv_get(&a.id).unwrap().parent_id.is_none(), "the child stays, unlinked");
     }
 
     #[test]

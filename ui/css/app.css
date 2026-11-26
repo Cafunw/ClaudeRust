@@ -1714,3 +1714,52 @@ details.tool-info { display: block; }
 /* what a streamed batch hasn't uncovered yet (ui/js/stream_reveal.js): its blocks only move, so nothing repaints */
 .reveal-cover { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .reveal-cover > div { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: var(--cover); will-change: transform; }
+
+/* sessions Claude started (ui/js/session_card.js): the card in the parent's transcript, the rows of the
+   notes linked sessions send, a child's row under its parent in the sidebar, "Started by" in its top bar */
+.sess-card { margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-2); font-family: var(--font-ui); min-width: 0; }
+.sess-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sess-head > svg { flex: none; color: var(--text-2); }
+.sess-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--bg-3); color: var(--text-1); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.sess-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.sess-chip.working::before, .sess-chip.starting::before { background: var(--accent); animation: pulse 1.4s infinite; }
+.sess-chip.needs_you { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.sess-chip.needs_you::before { background: var(--accent); }
+.sess-chip.idle::before { background: var(--ok); }
+.sess-chip.failed { background: var(--danger-soft); color: var(--danger); }
+.sess-chip.failed::before { background: var(--danger); }
+html[data-hidden] .sess-chip::before { animation-play-state: paused !important; }
+.sess-where { margin: 3px 0 0 23px; font-family: var(--font-mono); font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-gone { margin: 6px 0 0 23px; font-size: 13px; color: var(--text-2); }
+.sess-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 23px; }
+.sess-brief { margin: 8px 0 0 23px; font-size: 13px; }
+.sess-brief > summary { width: fit-content; cursor: pointer; color: var(--text-2); border-radius: 6px; }
+.sess-brief > summary:hover { color: var(--text-0); }
+.sess-brief pre { margin: 6px 0 0; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-ui); font-size: 13px; line-height: 1.45; color: var(--text-1); }
+.sess-task { padding: 8px 10px; }
+.task-row[data-kind="session"] .task-sub { font-family: inherit; }
+.perm-card .sess-perm-title { font-size: 14px; color: var(--text-0); margin-bottom: 2px; overflow-wrap: anywhere; }
+.perm-card .sess-perm-where { font-size: 12.5px; color: var(--text-2); margin-bottom: 10px; overflow-wrap: anywhere; }
+.perm-card .sess-perm-brief { font-family: var(--font-ui); font-size: 13px; line-height: 1.45; }
+.note-row { align-self: stretch; margin: 0 0 8px; padding: 4px 0 4px 10px; border-left: 2px solid var(--border-strong); font-size: 13px; color: var(--text-2); min-width: 0; }
+.note-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.note-head > svg { flex: none; color: var(--text-3); }
+.note-from { display: flex; min-width: 0; color: var(--text-1); white-space: nowrap; }
+.note-from .note-w { flex: none; white-space: pre; }
+.note-from .note-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.note-text { margin-top: 3px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+/* sessions Claude started hang from their parent's row by a tree line: one block, no gap inside it. A row's
+   ::before is its branch (the line from above, curving into it), its ::after the line going on to its next
+   sibling, and `.rail` the line of its parent's parent running on beside it (a background, under hover too). */
+.chat-link.child { --branch: 14px; margin-bottom: 0; height: 28px; padding-left: calc(14px + var(--depth, 1) * 16px); }
+/* (the branch meets the title line, not the middle of a two-line row) */
+.chat-link.child.two { --branch: 11px; height: 36px; }
+.chat-link.child.end { margin-bottom: 2px; }
+.chat-link.child::before, .chat-link.child::after { content: ""; position: absolute; left: calc(var(--depth, 1) * 16px); border: 0 solid var(--border-strong); pointer-events: none; }
+.chat-link.child::before { top: -2px; height: calc(var(--branch) + 2px); width: 9px; border-left-width: 1px; border-bottom-width: 1px; border-bottom-left-radius: 6px; }
+.chat-link.child:not(.last)::after { top: -2px; bottom: 0; border-left-width: 1px; }
+.chat-link.child.rail { background-image: linear-gradient(var(--border-strong), var(--border-strong)); background-repeat: no-repeat; background-size: 1px 100%; background-position: 16px 0; }
+.chat-link .sub.state { font-family: var(--font-ui); }
+/* a phone-narrow top bar hides the folder crumb, never the way back to the parent (down to its icon) */
+@container (max-width: 400px) { .topbar > .crumb.sess-parent { display: inline-flex; } }

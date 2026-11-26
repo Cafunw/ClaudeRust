@@ -25,6 +25,7 @@ import { researchLine, researchQuery } from './research_ui.js';
 import { orgSupported, setPinned, setUnread, setSection, setArchived, opened } from './sidebar_org.js';
 import { newSection } from './sidebar.js';
 import { permissionInfo } from './mcp_tool_info.js';
+import { noteRowsHtml, showsBubble, sessionPermission, permissionAnswer } from './session_card.js';
 
 let cur = null;
 
@@ -226,6 +227,7 @@ function renderTopbar() {
     if (c.options && c.options.engine === 'claude-code') cur.topEl.append(h(`<span class="active-tool eng" title="${esc(t('engine_cc'))}">${icon('terminal', 12)}<span class="lbl"> Claude Code</span></span>`));
     if (c.options && c.options.worktree && c.options.worktree.branch) cur.topEl.append(h(`<span class="active-tool wt" title="${esc(t('worktree_topbar', { path: c.options.worktree.path }))}">${icon('code', 12)} ${esc(c.options.worktree.branch)}</span>`));
   }
+  if (c.parent_id) cur.topEl.append(startedBy(c));
   const tb = h(`<button class="title-btn" aria-haspopup="menu" title="${esc(convTitle(c))}">${c.starred ? `<span style="color:var(--accent)">${icon('starFill', 14)}</span>` : ''}<span class="t">${esc(convTitle(c))}</span>${icon('chevDown', 14)}</button>`);
   tb.onclick = () => conversationMenu(tb, c, { onChange: () => refreshConversationMeta() });
   // the whole title on hover (it may be cut short, and a new title can arrive after this was drawn)
@@ -248,6 +250,27 @@ function renderTopbar() {
     ab.onclick = () => artifacts.togglePanel(cur.id, cur.artifacts);
     cur.topEl.append(ab);
   }
+}
+
+/** "Started by …" in a session Claude started: it opens the session that started it. */
+function startedBy(c) {
+  const b = h(`<button class="crumb sess-parent">${icon('arrowUp', 15)}<span class="ellipsis"></span></button>`);
+  const name = (title) => {
+    const s = t('sess_started_by', { title });
+    b.querySelector('.ellipsis').textContent = s;
+    b.title = s;
+    b.setAttribute('aria-label', s);
+  };
+  // the list has the newest title; an archived parent isn't listed, its title then comes from the child's spawn
+  const listed = (store.conversations || []).find((x) => x.id === c.parent_id);
+  const known = (listed && listed.title) || (c.options && c.options.spawn && c.options.spawn.parent_title);
+  if (known) name(known);
+  else {
+    name(t('sess_label'));
+    call('conversation_meta', { id: c.parent_id }).then((p) => { if (p && b.isConnected) name(convTitle(p)); }).catch(() => b.remove());
+  }
+  b.onclick = () => emit('navigate', { name: 'chat', params: { id: c.parent_id } });
+  return b;
 }
 
 async function showUsage(anchor) {
@@ -850,7 +873,9 @@ window.addEventListener('keydown', (e) => {
 });
 
 function renderUserTurn(el, turn) {
-  const text = (turn.parts.find((p) => p.kind === 'user_text') || {}).text || '';
+  // a message the app wrote for a linked session (sessions.rs): its rows, and the person's words only when it has some
+  const note = turn.meta && turn.meta.session_note;
+  const text = showsBubble(note) ? (turn.parts.find((p) => p.kind === 'user_text') || {}).text || '' : '';
   const atts = turn.parts.find((p) => p.kind === 'attachments');
   const name = displayName();
   // a reload (after every answer) passes every turn again: one that hasn't
@@ -859,7 +884,7 @@ function renderUserTurn(el, turn) {
   const same = sameSnapshot(el.__usig, sig);
   el.__usig = sig;
   if (same) return;
-  el.innerHTML = `${turn.meta && turn.meta.compact_summary ? '<div class="cd-slot"></div>' : ''}${atts ? attachmentsHtml(atts.items) : ''}
+  el.innerHTML = `${turn.meta && turn.meta.compact_summary ? '<div class="cd-slot"></div>' : ''}${noteRowsHtml(note)}${atts ? attachmentsHtml(atts.items) : ''}
     ${text ? `<div class="user-bubble"><span class="avatar">${esc(initials(name))}</span><div class="user-text">${esc(text)}</div></div>` : ''}
     <div class="turn-actions"></div>`;
   el.querySelectorAll('[data-zoom]').forEach((img) => {
@@ -1374,6 +1399,8 @@ function showPermission(p) {
       detail = p.diff ? unifiedDiffHtml(p.diff) : '';
     }
     buttons = [['once', t('allow_once'), 'primary'], ['session', t('allow_session'), ''], ['deny', t('deny'), 'ghost']];
+  } else if (p.kind === 'session') {
+    ({ title, detail, buttons } = sessionPermission(p));
   } else {
     const tool = permissionInfo(p);
     title = tool.title;
@@ -1398,7 +1425,7 @@ function showPermission(p) {
         card.querySelector('.feedback input').focus();
         return;
       }
-      respond(p, d);
+      respond(p, ...permissionAnswer(d));
     };
     actions.appendChild(b);
   }

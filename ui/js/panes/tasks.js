@@ -6,6 +6,8 @@ import { call, on } from '../api.js';
 import { h, esc, errorToast, snapshot, sameSnapshot } from '../util.js';
 import { registerPane, refresh, context, updateTabs } from '../workspace.js';
 import { errorText } from '../neterr.js';
+import { emit } from '../store.js';
+import { fetchFamily, stateOf, stateLabel, taskStatus } from '../session_card.js';
 
 const expanded = new Set();
 const counts = new Map(); // convId -> running count
@@ -251,6 +253,30 @@ on('workflows-changed', ({ conversation_id }) => {
     .then(([w, s]) => { counts.set(c.convId, [...w, ...s].filter((x) => x.status === 'running').length); refresh(); })
     .catch(() => {});
 });
+
+// sessions this one started (sessions.rs): state and branch, Stop while it works, Open in the row's view
+addTaskProvider(async (ctx) => {
+  const fam = await fetchFamily(ctx.convId);
+  return fam.children.map((c) => {
+    const state = stateOf(c);
+    const title = c.title || t('sess_label');
+    return {
+      id: 'sess-' + c.id, kind: 'session', title: `${t('sess_label')} · ${title}`,
+      sub: [stateLabel(state), c.branch].filter(Boolean).join(' · '),
+      status: taskStatus(state), started: c.created_at, finished: taskStatus(state) === 'running' ? null : c.updated_at, exit: null,
+      onStop: () => call('stop_generation', { conversationId: c.id }),
+      render: (box) => {
+        const html = `<button class="btn sm" data-a="open-sess" aria-label="${esc(`${t('sess_open')}: ${title}`)}">${icon('external', 13)} ${esc(t('sess_open'))}</button>`;
+        if (box.__html === html) return;
+        box.__html = html;
+        box.innerHTML = html;
+        box.classList.add('sess-task');
+        box.querySelector('button').onclick = () => emit('navigate', { name: 'chat', params: { id: c.id } });
+      },
+    };
+  });
+});
+on('sessions-changed', ({ conversation_id }) => { const c = context(); if (c && c.convId === conversation_id) refresh('tasks'); });
 
 on('shells-changed', ({ conversation_id }) => {
   const c = context();

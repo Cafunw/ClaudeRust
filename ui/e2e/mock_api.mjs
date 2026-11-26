@@ -9,6 +9,7 @@
 //   "... cite ..."                -> a web search, then text that cites two pages (cited_text)
 //   "... echo ..."                -> calls the MCP server's echo tool, if offered
 //   "... write the file ..."      -> calls Write on <cwd>/e2e.txt (Code sessions)
+//   "... start a session ..."     -> calls start_session (sessions.rs; Code sessions), brief "e2e api child brief"
 //   "... broken artifact ..."     -> an HTML artifact whose script throws
 //   "... artifact ..."            -> an HTML artifact: a fragment with no colours of its own
 //   a tool result                 -> "Done: <the result>"
@@ -146,6 +147,10 @@ async function stream(res, body, mock) {
   } else if (/write the file/i.test(asked) && tools.includes('Write') && mock.cwd) {
     await text(["I'll write it."], 0);
     tool('toolu_write', 'Write', { file_path: path.join(mock.cwd, 'e2e.txt'), content: 'written by the e2e test\n' });
+    stop = 'tool_use';
+  } else if (/\bstart a session\b/i.test(asked) && tools.includes('start_session')) {
+    await text(["I'll start one."], 0);
+    tool(`toolu_start_${n}`, 'start_session', { title: 'E2E API child', brief: 'e2e api child brief', worktree: false });
     stop = 'tool_use';
   } else if (/broken artifact/i.test(asked)) await text(BROKEN.split(/(?<=\n)/), 80);
   else if (/\bartifact\b/i.test(asked)) await text(PAGE.split(/(?<=\n)/), 80);

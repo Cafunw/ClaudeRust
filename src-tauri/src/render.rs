@@ -457,7 +457,8 @@ fn user_parts(m: &Message) -> Vec<Value> {
                         continue;
                     }
                     let t = b["text"].as_str().unwrap_or("");
-                    if t.starts_with("<system-reminder>") {
+                    // notes from linked sessions are shown from meta.session_note
+                    if t.starts_with("<system-reminder>") || t.starts_with("<session-notes>") {
                         continue;
                     }
                     if !text.is_empty() {
@@ -553,7 +554,8 @@ fn user_turn(m: &Message) -> Value {
         "parts": user_parts(m),
         "created_at": m.created_at,
         "meta": {"plan_mode": m.meta["plan_mode"], "checkpoint": m.meta["checkpoint"].is_string(),
-                 "compact_summary": m.meta["compact_summary"], "compact_auto": m.meta["compact_auto"]},
+                 "compact_summary": m.meta["compact_summary"], "compact_auto": m.meta["compact_auto"],
+                 "session_note": m.meta["session_note"]},
     })
 }
 
@@ -1212,6 +1214,15 @@ mod tests {
 
     fn text_content(t: &str) -> Value {
         json!([{"type": "text", "text": t}])
+    }
+
+    #[test]
+    fn notes_from_linked_sessions_show_from_meta_not_as_the_persons_words() {
+        let note = json!({"items": [{"from": "c1", "title": "Child", "kind": "turn_ended", "text": "done"}], "with_message": true});
+        let m = msg("u1", "user", json!([{"type": "text", "text": "<session-notes>\n…\n</session-notes>"}, {"type": "text", "text": "and go on"}]), json!({"session_note": note}));
+        let t = user_turn(&m);
+        assert_eq!(t["parts"], json!([{"kind": "user_text", "text": "and go on"}]));
+        assert_eq!(t["meta"]["session_note"], note);
     }
 
     #[test]

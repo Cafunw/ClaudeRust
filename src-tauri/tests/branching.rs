@@ -342,6 +342,7 @@ impl Chat {
             edit: edit_parent.is_some(),
             research,
             continue_reply: false,
+            note: None,
         };
         let r = commands::send_message_inner(self.app.handle(), self.st.clone(), req).await.map_err(|e| e.to_string())?;
         until("the turn to end", || (self.ended.load(Ordering::SeqCst) > before && !self.st.runs.lock().contains_key(&self.conv)).then_some(())).await;

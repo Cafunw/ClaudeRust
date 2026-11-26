@@ -9,6 +9,12 @@
 //   -p --input-format stream-json      -> a turn per message of the person's, as long as its input is open:
 //       "... artifact ..."             -> an HTML artifact
 //       "... echo ..."                 -> calls the e2e MCP server's echo tool, after asking permission
+//       "... start a session ..."      -> calls the app's start_session (sessions.rs), after asking permission unless
+//                                         its mode is bypassPermissions, and says "Started: <id>" or "Not started: <why>";
+//                                         "start a slow session" gives a brief the child answers slowly, "start a
+//                                         nested session" one that makes the child start one too
+//       "... slow ..."                 -> 150 words at 100 ms each (to test Stop)
+//       notes from linked sessions     -> "Noted: <the start of the first note>"
 //       anything else                  -> "Account answer to <text>. ..." in pieces
 //     a message with shouldQuery false (an earlier conversation) is taken in, unanswered, and a
 //     generate_session_title request gets "E2E account chat"
@@ -72,9 +78,40 @@ function turns() {
     message(id, [{ type: 'text', text }]);
     stream({ type: 'message_stop' });
   };
-  const turn = async (text) => {
+  const turn = async (text, notes) => {
     write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [] });
-    if (/\bartifact\b/i.test(text)) {
+    if (notes) {
+      // the first note's text: the line after its <note …> line
+      const lines = notes.split('\n');
+      const at = lines.findIndex((l) => l.startsWith('<note '));
+      await say(`Noted: ${(lines[at + 1] || '').slice(0, 30)}`, 0);
+    } else if (/\bstart a (slow |nested )?session\b/i.test(text)) {
+      const kind = /\bslow\b/i.test(text) ? 'slow' : /\bnested\b/i.test(text) ? 'nested' : '';
+      const input = {
+        title: kind === 'slow' ? 'E2E slow child' : kind === 'nested' ? 'E2E nested' : 'E2E child',
+        brief: kind === 'slow' ? 'e2e slow child brief' : kind === 'nested' ? 'please start a nested session' : 'e2e child brief',
+        worktree: false,
+      };
+      const call = { type: 'tool_use', id: `toolu_start_${process.pid}_${++m}`, name: 'mcp__clauderust_session__start_session', input };
+      message(`msg_${process.pid}_start${m}`, [{ type: 'text', text: 'Starting a session.' }, call]);
+      // as the real CLI: a bypassPermissions session doesn't ask
+      const answer = argv.includes('bypassPermissions') ? { response: { behavior: 'allow' } } : await ask({ subtype: 'can_use_tool', tool_name: call.name, input, tool_use_id: call.id });
+      let result = answer.response?.message || 'The user denied this tool call.';
+      let failed = true;
+      if (answer.response?.behavior === 'allow') {
+        const r = await ask({ subtype: 'mcp_message', server_name: 'clauderust_session', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_session', arguments: input } } });
+        result = r.response?.mcp_response?.result?.content?.[0]?.text ?? 'no answer';
+        failed = !!r.response?.mcp_response?.result?.isError;
+      }
+      log({ tool: 'start_session', result });
+      // as the real CLI: a denied or failed call's result is an error
+      write({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: result, ...(failed ? { is_error: true } : {}) }] }, parent_tool_use_id: null, session_id: sid, uuid: `${call.id}-result` });
+      let id = null;
+      try { id = JSON.parse(result).id; } catch { /* an error text */ }
+      await say(id ? `Started: ${id}` : `Not started: ${result}`, 0);
+    } else if (/\bslow\b/i.test(text)) {
+      await say(Array.from({ length: 150 }, (_, i) => `w${i}`).join(' '), 100);
+    } else if (/\bartifact\b/i.test(text)) {
       await say('Here it is.\n\n<antArtifact identifier="account-page" type="text/html" title="E2E account page">\n<h1>Made on the account</h1>\n</antArtifact>\n\nDone.', 40);
     } else if (/\becho\b/i.test(text)) {
       const call = { type: 'tool_use', id: 'toolu_echo', name: 'mcp__e2e__echo', input: { text: 'hi' } };
@@ -107,8 +144,11 @@ function turns() {
       // a message of an earlier conversation, taken in without an answer
       write({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, result: '', session_id: sid, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
     } else if (v.type === 'user') {
-      const text = (v.message.content || []).filter((b) => b.type === 'text' && !b.text.startsWith('<')).map((b) => b.text).join('\n');
-      turn(text);
+      const blocks = (v.message.content || []).filter((b) => b.type === 'text');
+      const text = blocks.filter((b) => !b.text.startsWith('<')).map((b) => b.text).join('\n');
+      const notes = (blocks.find((b) => b.text.startsWith('<session-notes>')) || {}).text || null;
+      log({ said: text, notes: !!notes, origin: v.origin ? v.origin.kind : null });
+      turn(text, notes);
     }
   }).on('close', () => process.exit(0));
 }

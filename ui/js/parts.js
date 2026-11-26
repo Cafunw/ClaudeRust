@@ -11,6 +11,7 @@ import { mountApp } from './mcp_apps.js';
 import { findTool } from './mcp_tool_info.js';
 import { reveal, revealAll } from './stream_reveal.js';
 import { citeClick } from './cite_card.js';
+import { isSessionTool, renderSessionCard, sentTo } from './session_card.js';
 
 // ------------------------------------------------------------- decorating
 
@@ -206,6 +207,10 @@ const TOOL_ICONS = { MultiEdit: 'edit', NotebookEdit: 'edit', LS: 'folder', WebF
 
 function toolSummary(p) {
   const i = p.input || {};
+  // the session tools (sessions.rs), not another server's tools of the same name
+  if (isSessionTool(p)) return { name: t('sess_label'), arg: i.title || '' };
+  if (isSessionTool(p, 'send_message')) return { name: t('sess_sent'), arg: sentTo(p) };
+  if (isSessionTool(p, 'list_sessions')) return { name: t('sess_listed'), arg: '' };
   switch (p.tool) {
     case 'Bash': return { name: 'Bash', arg: (i.description ? i.description + ' · ' : '') + String(i.command || '').split('\n')[0] };
     case 'Read': return { name: 'Read', arg: shortPath(i.file_path) + (i.offset ? `:${i.offset}` : '') };
@@ -602,7 +607,10 @@ export function renderParts(container, parts, ctx) {
         if (ctx && ctx.streaming) reveal(el, ctx.live);
         break;
       case 'thinking': renderThinking(el, p, ctx); break;
-      case 'tool': renderTool(el, p); mountApp(el, p, ctx); break;
+      case 'tool':
+        if (isSessionTool(p)) renderSessionCard(el, p, ctx, renderTool);
+        else { renderTool(el, p); mountApp(el, p, ctx); }
+        break;
       case 'search': renderSearch(el, p); break;
       case 'fetch': renderFetch(el, p); break;
       case 'notice': renderNotice(el, p, ctx); break;

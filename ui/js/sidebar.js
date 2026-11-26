@@ -9,7 +9,8 @@ import { conversationMenu } from './chat.js';
 import { pendingUpdate, showUpdates } from './updates.js';
 import { tight, roomStep } from './sidebar_room.js';
 import { usageMeter, refreshLimits } from './usage_limits.js';
-import { groupConversations, dropTarget, draggable, loadSections, orgSupported, setSection, createSection, renameSection, deleteSection, listArchived, setArchived } from './sidebar_org.js';
+import { stateOf, stateLabel } from './session_card.js';
+import { groupConversations, nestChildren, rowSub, dropTarget, draggable, loadSections, orgSupported, setSection, createSection, renameSection, deleteSection, listArchived, setArchived } from './sidebar_org.js';
 import { incognitoSupported, newIncognitoChat } from './home.js';
 import * as keymap from './keymap.js';
 
@@ -257,13 +258,17 @@ export async function refreshSidebar(opts) {
   renderLists();
 }
 
-function chatLink(c) {
+/** A conversation's row; a session Claude started (`parent`: the session that did) hangs under it from a tree
+ *  line, `depth` levels in (`tree`: nestChildren's `last` and `rail`, and `end` for the family's last row). */
+function chatLink(c, depth = 0, parent = null, tree = {}) {
   const running = store.running.has(c.id);
   const waiting = [...store.permissions.values()].some((p) => p.conversation_id === c.id);
-  const folder = c.kind === 'code' && c.cwd ? c.cwd.split(/[\\/]/).filter(Boolean).pop() || c.cwd : '';
+  const sub = rowSub(c, parent, depth ? stateLabel(stateOf({ id: c.id, state: c.state })) : '');
   const unread = !!c.unread && !running && !waiting;
-  const a = h(`<button class="chat-link ${folder ? 'two' : ''} ${unread ? 'unread' : ''}" data-id="${esc(c.id)}" title="${esc(folder ? `${convTitle(c)} — ${c.cwd}` : convTitle(c))}">
-    <span class="txt"><span class="title">${esc(convTitle(c))}</span>${folder ? `<span class="sub">${esc(folder)}</span>` : ''}</span>
+  const tip = (c.kind === 'code' && c.cwd ? `${convTitle(c)} — ${c.cwd}` : convTitle(c)) + (parent ? `\n${t('sess_started_by', { title: convTitle(parent) })}` : '');
+  const marks = depth ? ['child', tree.last && 'last', tree.rail && 'rail', tree.end && 'end'].filter(Boolean).join(' ') : '';
+  const a = h(`<button class="chat-link ${sub.text ? 'two' : ''} ${unread ? 'unread' : ''} ${marks}" data-id="${esc(c.id)}"${depth ? ` data-depth="${depth}" style="--depth:${depth}"` : ''} title="${esc(tip)}">
+    <span class="txt"><span class="title">${esc(convTitle(c))}</span>${sub.text ? `<span class="sub${sub.state ? ' state' : ''}">${esc(sub.text)}</span>` : ''}</span>
     ${waiting ? `<span class="dot wait" title="${esc(t('sess_waiting'))}"></span>` : running ? `<span class="dot" title="${esc(t('sess_running'))}"></span>` : unread ? `<span class="dot unread" title="${esc(t('org_unread'))}"></span><span class="sr-only">${esc(t('org_unread'))}</span>` : ''}
     <span class="icon-btn sm more" aria-hidden="true">${icon('more', 16)}</span></button>`);
   // the menu: the ⋯ on hover, a right click, or the keyboard's menu key / Shift+F10
@@ -298,18 +303,34 @@ function renderLists() {
   if (sameSnapshot(box.__sig, sig)) { box.__sig = sig; highlight(); return; }
   box.__sig = sig;
   box.innerHTML = '';
-  if (pinned.length) {
+  // a session Claude started is drawn under its parent when that one is shown, not in its own group
+  const tree = nestChildren(shown);
+  const under = new Map(); // a row shown at the top level -> the sessions drawn under it
+  let root = null;
+  for (const e of tree) {
+    if (!e.depth) { root = e.c; under.set(root.id, []); } else under.get(root.id).push(e);
+  }
+  const top = (list) => list.filter((c) => under.has(c.id));
+  const byId = new Map(shown.map((c) => [c.id, c]));
+  const link = (c) => {
+    const kids = under.get(c.id);
+    return [chatLink(c), ...kids.map((e, i) => chatLink(e.c, e.depth, byId.get(e.c.parent_id), { last: e.last, rail: e.rail, end: i === kids.length - 1 }))];
+  };
+  const pins = top(pinned);
+  const stars = top(starred);
+  const rest = top(recents);
+  if (pins.length) {
     box.appendChild(h(`<div class="section-title">${t('org_pinned')}</div>`));
-    pinned.forEach((c) => box.appendChild(chatLink(c)));
+    pins.forEach((c) => box.append(...link(c)));
   }
-  for (const { section, items } of g.sections) drawSection(box, section, items);
-  if (starred.length) {
+  for (const { section, items } of g.sections) drawSection(box, section, top(items), link);
+  if (stars.length) {
     box.appendChild(h(`<div class="section-title">${t('starred')}</div>`));
-    starred.forEach((c) => box.appendChild(chatLink(c)));
+    stars.forEach((c) => box.append(...link(c)));
   }
-  if (recents.length) {
+  if (rest.length) {
     const groups = new Map();
-    for (const c of recents) {
+    for (const c of rest) {
       const k = code ? dayGroup(c.updated_at) : 'recents';
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(c);
@@ -320,12 +341,12 @@ function renderLists() {
       const head = h(`<button class="section-title ${hidden ? 'closed' : ''}" data-drop="" aria-expanded="${!hidden}">${esc(code ? t('grp_' + k) : t('recents'))}${icon('chevDown', 12)}</button>`);
       head.onclick = () => { if (hidden) hiddenGroups.delete(k); else hiddenGroups.add(k); box.__sig = null; renderLists(); };
       box.appendChild(head);
-      if (!hidden) items.forEach((c) => box.appendChild(chatLink(c)));
+      if (!hidden) items.forEach((c) => box.append(...link(c)));
     }
     const all = h(`<button class="view-all">${t('view_all')}</button>`);
     all.onclick = () => emit('navigate', { name: code ? 'sessions' : 'chats' });
     box.appendChild(all);
-  } else if (!starred.length && !pinned.length && !sections.length) {
+  } else if (!stars.length && !pins.length && !sections.length) {
     box.appendChild(h(`<div class="sidebar-empty muted small">${esc(code ? t('no_sessions') : t('no_chats'))}</div>`));
   }
   if (orgSupported()) {
@@ -337,8 +358,8 @@ function renderLists() {
   highlight();
 }
 
-/** A section: its header (collapse, drop zone, menu) and its conversations. */
-function drawSection(box, s, items) {
+/** A section: its header (collapse, drop zone, menu) and its conversations (`link`: a row and the sessions under it). */
+function drawSection(box, s, items, link) {
   const k = `section:${s.id}`;
   const hidden = hiddenGroups.has(k);
   const head = h(`<div class="section-title sec ${hidden ? 'closed' : ''}" data-drop="${esc(s.id)}"><button class="sec-toggle" aria-expanded="${!hidden}"><span class="ellipsis">${esc(s.name)}</span>${icon('chevDown', 12)}</button><button class="icon-btn sm sec-more" aria-label="${esc(t('org_section_menu', { name: s.name }))}">${icon('more', 14)}</button></div>`);
@@ -360,7 +381,7 @@ function drawSection(box, s, items) {
   box.appendChild(head);
   if (hidden) return;
   if (!items.length) box.appendChild(h(`<div class="sidebar-empty muted small sec-empty" data-drop="${esc(s.id)}">${esc(t('org_section_empty'))}</div>`));
-  items.forEach((c) => box.appendChild(chatLink(c)));
+  items.forEach((c) => box.append(...link(c)));
 }
 
 function renderAgain() {
