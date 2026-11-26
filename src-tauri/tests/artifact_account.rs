@@ -110,7 +110,8 @@ fn an_account_chat_asks_the_cli_with_the_apps_model_and_system_prompt() {
 fn the_clis_error_and_the_limits_reach_the_artifact() {
     let h = Harness::new();
     h.reply(json!({"type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login"}));
-    assert!(h.complete("a", "hi").unwrap_err().contains("Not logged in"));
+    // coded as a turn's failure is (claudecode::turn_error): the app's sentence, not the CLI's "/login"
+    assert!(h.complete("a", "hi").unwrap_err().contains("You're not signed in to Claude"));
     // the per-minute limit counts the account's calls too (the failed one above included)
     h.reply(json!({"type": "result", "is_error": false, "result": "ok"}));
     for i in 1..10 {

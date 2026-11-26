@@ -454,6 +454,11 @@ pub fn api_error(status: u16, body: &str) -> AppError {
         "credit_low".into()
     } else if lower.contains("prompt is too long") {
         "prompt_too_long".into()
+    } else if kind == "not_found_error" && lower.starts_with("model:") {
+        // "model: claude-nope": a model this key can't use
+        "model_unavailable".into()
+    } else if lower.contains("content filtering policy") {
+        "safeguards".into()
     } else {
         kind
     };
@@ -871,6 +876,12 @@ mod tests {
         let long = api_error(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 215000 tokens > 200000 maximum"}}"#);
         assert_eq!(long.kind(), "prompt_too_long");
         assert_eq!(e.to_string(), "bad");
+        // the API's own words for a model the key can't use, and for an answer its content filter stopped
+        let model = api_error(404, r#"{"type":"error","error":{"type":"not_found_error","message":"model: claude-nope"}}"#);
+        assert_eq!((model.kind(), model.status()), ("model_unavailable", 404));
+        assert_eq!(api_error(404, r#"{"type":"error","error":{"type":"not_found_error","message":"Not found"}}"#).kind(), "not_found_error");
+        assert_eq!(api_error(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}"#).kind(), "safeguards");
+        assert_eq!(api_error(402, r#"{"type":"error","error":{"type":"billing_error","message":"Billing issue"}}"#).kind(), "billing_error");
     }
 
     /// A local HTTP/1.1 server answering every request on a connection

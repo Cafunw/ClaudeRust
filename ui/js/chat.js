@@ -17,6 +17,7 @@ import { questionCard } from './ask_question.js';
 import * as artifacts from './artifacts.js';
 import { PAGE_TURNS, pageStart, parked, drawWithin, FRAME_BUDGET, OPEN_BUDGET } from './turnwindow.js';
 import { retryLabel } from './retry_ui.js';
+import { handle as runCommand } from './slash.js';
 import { panelStep } from './branch_panel.js';
 import { announce, streamAnnouncer } from './a11y.js';
 import { speechText, readAloud, readingKey, stopReading, readAloudAvailable, onVoicesReady } from './readaloud.js';
@@ -1089,6 +1090,12 @@ function renderAssistantTurn(el, turn, live = false) {
     conversationId: cur && cur.id,
     openSettings: (tab) => emit('open-settings', tab),
     onRetry: () => retry(turn),
+    // what a failure's card offers (parts.js errorCard): the model menu, a new chat or session, /compact
+    kind: cur && cur.conv.kind,
+    onModel: () => cur && cur.composer && cur.composer.openModelMenu(),
+    onNewSession: newSession,
+    // (not a chat on the Claude account: its CLI session never reads the app's summary)
+    onCompact: cur && cur.conv.kind !== 'code' && cur.conv.options && cur.conv.options.cc_session ? null : compactNow,
     onContinue: () => cur && cur.composer && sendInConversation(t('continue'), []).catch(errorToast),
     // only a backend that knows continue_reply (bootstrap's features) gets the button
     onResume: store.features && store.features.continue_reply && resumable(turn.parts || []) ? resumeReply : null,
@@ -1174,6 +1181,25 @@ async function resumeReply() {
     emit('conversations-changed', CHATS_ONLY);
   } catch (e) { errorToast(e); }
   await reload();
+}
+
+/** The open conversation as a command sees it (composer.js cmdContext). */
+const commandContext = () => ({ kind: cur.conv.kind, composer: cur.composer, conversationId: cur.id, cwd: cur.conv.cwd, engine: (cur.conv.options && cur.conv.options.engine) || 'builtin', conv: cur.conv });
+
+/** A new chat, or for a code session a new one in its folder with its engine (as /clear makes it). */
+function newSession() {
+  if (!cur) return;
+  if (cur.conv.kind !== 'code') emit('navigate', { name: 'new' });
+  else runCommand('/clear', commandContext()).catch(errorToast);
+}
+
+/** /compact, as if typed: the app's compaction, or a code session's CLI's own. */
+async function compactNow() {
+  if (!cur) return;
+  try {
+    const r = await runCommand('/compact', commandContext());
+    if (r && r.prompt) await sendInConversation(r.prompt, []);
+  } catch (e) { errorToast(e); }
 }
 
 async function retry(turn, model) {

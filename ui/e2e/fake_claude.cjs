@@ -13,6 +13,9 @@
 //                                         its mode is bypassPermissions, and says "Started: <id>" or "Not started: <why>";
 //                                         "start a slow session" gives a brief the child answers slowly, "start a
 //                                         nested session" one that makes the child start one too
+//       "... get flagged ..."          -> the turn fails as Sonnet 5.5's safeguards flagged it (the text of the owner's screenshot)
+//       "... expired sign-in ..."      -> the turn fails on an OAuth session that expired and couldn't be refreshed
+//       "... hit the usage limit ..."  -> the turn fails on the plan's usage limit, which resets 5pm
 //       "... slow ..."                 -> 150 words at 100 ms each (to test Stop)
 //       notes from linked sessions     -> "Noted: <the start of the first note>"
 //       anything else                  -> "Account answer to <text>. ..." in pieces
@@ -53,6 +56,14 @@ if (has('--version')) {
   turns();
 }
 
+// failures as Claude Code 2.1.326 ends a turn on them, word for word (claudecode.rs turn_error's tests have them too):
+// [what the person's message asks for, the CLI's text, the API's status]
+const FAILURES = [
+  [/\bget flagged\b/i, "API Error: Sonnet 5.5's safeguards flagged this session (https://www.anthropic.com/legal/aup). You may be seeing this for the first time on a Sonnet model: Sonnet 5.5 is more capable and has stronger safeguards as a result, which can sometimes flag non-cybersecurity work. We're improving these safeguards to reduce the amount of incorrectly flagged messages. Claude Code can't respond to your last message with Sonnet 5.5.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[cyber]`\n\nRequest ID: req_e2e\n\nMessage ID: msg_e2e", null],
+  [/\bexpired sign-in\b/i, 'Failed to authenticate: OAuth session expired and could not be refreshed', null],
+  [/\bhit the usage limit\b/i, 'You’ve hit your limit · resets 5pm (Europe/Istanbul)', 429],
+];
+
 function turns() {
   const sid = `e2e-${process.pid}`;
   const waiting = new Map();
@@ -80,6 +91,14 @@ function turns() {
   };
   const turn = async (text, notes) => {
     write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [] });
+    const failure = !notes && FAILURES.find(([asks]) => asks.test(text));
+    if (failure) {
+      // as the real CLI: a synthetic reply that says the failure, then a result that is an error
+      const [, said, status] = failure;
+      write({ type: 'assistant', message: { id: `msg_${process.pid}_${++m}`, type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: said }], usage: { input_tokens: 0, output_tokens: 0 } }, parent_tool_use_id: null, session_id: sid, uuid: `fail-${m}`, error: 'unknown' });
+      write({ type: 'result', subtype: 'success', is_error: true, duration_ms: 300, num_turns: 1, result: said, terminal_reason: 'api_error', api_error_status: status, session_id: sid, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+      return;
+    }
     if (notes) {
       // the first note's text: the line after its <note …> line
       const lines = notes.split('\n');

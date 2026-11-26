@@ -451,11 +451,46 @@ export function errorMessage(err) {
   return err.message || t('error_title');
 }
 
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// the two pages a safeguards flag names (claudecode.rs turn_error): its "Learn more", and the usage policy
+const SAFEGUARDS_HELP = 'support.claude.com/en/articles/8106465';
+const USAGE_POLICY = 'www.anthropic.com/legal/aup';
 // the help sites the app's own error sentences name: a link's address comes from this list, never from the message
-const HELP_LINK = /\b(?:https:\/\/)?(claude\.com\/claude-code|nodejs\.org|www\.python\.org\/downloads\/|docs\.astral\.sh\/uv\/)/g;
+const HELP_SITES = ['claude.com/claude-code', 'nodejs.org', 'www.python.org/downloads/', 'docs.astral.sh/uv/', SAFEGUARDS_HELP, USAGE_POLICY];
+const HELP_LINK = new RegExp(`\\b(?:https://)?(${HELP_SITES.map(reEsc).join('|')})`, 'g');
 // the Settings pages they send you to ("Settings → Code"), as said in the UI's language
 const SETTINGS_PAGES = [['code', 's_code'], ['developer', 's_developer'], ['account', 's_account']];
-const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// failures that are a notice, not a red card: the model refused, or a limit was reached
+const NOTICE_KINDS = new Set(['safeguards', 'cli_usage_limit', 'rate_limit_error', 'credit_low', 'billing_error', 'prompt_too_long', 'model_unavailable']);
+/** A failure's own first sentence, without the CLI's "API Error: " in front. */
+const firstSentence = (s) => String(s || '').replace(/^(?:API Error|Error):\s*/i, '').trim().split(/(?<=[.!?])\s+|\n/)[0].slice(0, 240);
+
+/** How a reply's failure is shown: its tone, icon and actions (only those that make sense for it), the label it
+ *  names (a safeguards flag's category), the help page it links (from HELP_SITES), and, for one the app has no
+ *  sentence of its own for, the failure's own first sentence. A safeguards flag offers what the service's message
+ *  does, a new session or another model, and nothing the app would retry by itself. */
+export function errorCard(err) {
+  const e = err || {};
+  const k = e.kind || '';
+  const notice = NOTICE_KINDS.has(k) || e.status === 429;
+  let actions = ['retry'];
+  if (k === 'safeguards') actions = ['new', 'model'];
+  else if (k === 'model_unavailable') actions = ['model', 'retry'];
+  else if (k === 'prompt_too_long') actions = ['compact', 'new'];
+  else if (k === 'cli_not_signed_in' || k === 'cli_sign_in_expired') actions = ['sign_in', 'retry'];
+  else if (k === 'no_api_key' || e.status === 401) actions = ['settings', 'retry'];
+  const category = e.params && typeof e.params.category === 'string' ? e.params.category : '';
+  return {
+    tone: notice ? 'warn' : 'error',
+    icon: k === 'safeguards' ? 'shield' : notice ? 'info' : 'alert',
+    actions,
+    resume: k !== 'safeguards',
+    tag: k === 'safeguards' ? category : '',
+    help: k === 'safeguards' ? SAFEGUARDS_HELP : '',
+    said: k === 'claude_code' ? firstSentence(e.message) : '',
+  };
+}
 /** Escaped text with the help sites it names made links (opened in the browser by the click handler
  *  above), and the Settings pages it names links that open them. */
 export const linkHelp = (escaped) => {
@@ -467,13 +502,17 @@ export const linkHelp = (escaped) => {
 function renderNotice(el, p, ctx) {
   el.className = 'notice';
   let html = '';
+  const card = p.code === 'error' ? errorCard(p.error) : null;
   switch (p.code) {
     case 'error': {
-      el.classList.add('error');
+      el.classList.add(card.tone);
+      el.dataset.kind = (p.error && p.error.kind) || '';
       const msg = errorMessage(p.error);
       const raw = (p.error && p.error.message) || '';
+      const said = card.said ? `<div class="small err-said">${esc(card.said)}</div>` : '';
+      const tag = card.tag ? `<div class="err-tags"><span class="err-tag" title="${esc(t('err_category'))}">${esc(card.tag)}</span></div>` : '';
       const details = raw && raw !== msg ? `<details class="err-raw"><summary>${esc(t('err_details'))}</summary><div class="mono">${esc(raw)}</div></details>` : '';
-      html = `${icon('alert', 16)}<div class="grow"><div>${linkHelp(esc(msg))}</div>${details}<div class="actions"></div></div>`;
+      html = `${icon(card.icon, 16)}<div class="grow"><div>${linkHelp(esc(msg))}</div>${said}${tag}${details}<div class="actions"></div></div>`;
       break;
     }
     case 'refusal':
@@ -507,20 +546,27 @@ function renderNotice(el, p, ctx) {
   el.innerHTML = html;
   const actions = el.querySelector('.actions');
   if (actions && ctx) {
-    if (p.code === 'error') {
-      if (p.error && (p.error.kind === 'no_api_key' || p.error.status === 401)) {
-        const b = h(`<button class="btn sm">${t('open_settings')}</button>`);
-        b.onclick = () => ctx.openSettings('account');
+    if (card) {
+      // each the app's own: Settings → Account's sign-in, the composer's model menu, /compact, a new chat or session
+      const does = {
+        settings: [t('open_settings'), () => ctx.openSettings('account')],
+        sign_in: [t('err_sign_in'), () => ctx.openSettings('account')],
+        model: [t('err_change_model'), ctx.onModel],
+        compact: [t('err_compact'), ctx.onCompact],
+        new: [t(ctx.kind === 'code' ? 'new_session' : 'new_chat'), ctx.onNewSession],
+        retry: [`${icon('retry', 14)} ${esc(t('retry'))}`, ctx.onRetry],
+      };
+      for (const a of card.actions) {
+        const [label, run] = does[a];
+        if (!run) continue;
+        const b = h(`<button class="btn sm" data-act="${a}">${a === 'retry' ? label : esc(label)}</button>`);
+        b.onclick = () => run();
         actions.appendChild(b);
       }
-      if (ctx.onRetry) {
-        const b = h(`<button class="btn sm">${icon('retry', 14)} ${t('retry')}</button>`);
-        b.onclick = () => ctx.onRetry();
-        actions.appendChild(b);
-      }
+      if (card.help) actions.appendChild(h(`<a class="err-help small" href="https://${card.help}">${esc(t('err_learn_more'))}</a>`));
     }
-    // an answer cut short goes on from where it stopped (Retry starts it over)
-    if ((p.code === 'error' || p.code === 'stopped') && ctx.onResume) {
+    // an answer cut short goes on from where it stopped (Retry starts it over); never after a safeguards flag
+    if (((card && card.resume) || p.code === 'stopped') && ctx.onResume) {
       const b = h(`<button class="btn sm resume" title="${esc(t('resume_reply_t'))}">${icon('play', 14)} ${esc(t('continue'))}</button>`);
       b.onclick = async () => { b.disabled = true; await ctx.onResume(); b.disabled = false; };
       actions.appendChild(b);

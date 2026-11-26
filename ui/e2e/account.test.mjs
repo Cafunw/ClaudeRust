@@ -17,6 +17,7 @@ let mock = null;
 let dir = null;
 let restore = null;
 const made = [];
+const folders = [];
 
 async function waitFor(what, expr, ms = 20000) {
   const t0 = Date.now();
@@ -27,7 +28,7 @@ async function waitFor(what, expr, ms = 20000) {
     await sleep(100);
   }
   const page = await ev(`(location.href + ' ' + (document.querySelector('#view')?.innerText || document.body.innerText)).slice(0, 300)`).catch((e) => e.message);
-  throw new Error(`timed out waiting for ${what}; last: ${JSON.stringify(last)}; the page: ${page}; the fake CLI's starts: ${runs().map((r) => r.argv.slice(0, 3).join(' ')).join(' | ')}`);
+  throw new Error(`timed out waiting for ${what}; last: ${JSON.stringify(last)}; the page: ${page}; the fake CLI's starts: ${runs().map((r) => r.argv.slice(0, 3).join(' ')).join(' | ')}; its last lines: ${JSON.stringify(logLines().slice(-6))}`);
 }
 
 async function idle() {
@@ -79,7 +80,8 @@ before(async () => {
   await waitFor('the app to start', STARTED, 60000);
   await ev(PRELUDE);
   const settings = await ev(`__e2e.invoke('get_settings')`);
-  const patch = { base_url: mock.url, chat_engine: 'claude-code', claude_code_path: program, notifications: false, artifacts_enabled: true };
+  // (the Code session of the failure cards runs in a plain temp folder, as sessions.test.mjs's do)
+  const patch = { base_url: mock.url, chat_engine: 'claude-code', claude_code_path: program, notifications: false, artifacts_enabled: true, code_worktree: 'off', code_checkpoints: false };
   const old = Object.fromEntries(Object.keys(patch).map((k) => [k, settings[k]]));
   const mcp = (await ev(`__e2e.invoke('mcp_status')`)).config;
   restore = async () => {
@@ -104,6 +106,7 @@ after(async () => {
     cdp.close();
     await mock.close();
     fs.rmSync(dir, { recursive: true, force: true });
+    for (const f of folders) fs.rmSync(f, { recursive: true, force: true });
   }
 });
 
@@ -212,6 +215,122 @@ test('Improve my message rewrites the draft through the CLI, and keeps a draft w
   assert.equal(oneShots().length, 2, JSON.stringify(runs().map((r) => r.argv.slice(0, 4))));
   assert.equal(mock.requests.length, api, 'no Messages request went to the API');
   await ev(`(() => { const ta = document.querySelector('#view .composer textarea'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+});
+
+// ---- a reply that fails: its own card per kind of failure (parts.js errorCard), never "network error" for one
+// that isn't. CLAUDERUST_E2E_CARD_SHOTS set to a folder also saves the cards, dark and in Turkish.
+const S = JSON.stringify;
+const failed = {}; // kind -> the conversation that shows its card
+const card = (kind) => `document.querySelector('#view .notice[data-kind="${kind}"]')`;
+const NETWORK = /network error|ağ hatası/i;
+
+/** The open conversation's failure card of `kind`: its tone, sentence, label, actions and help link. */
+async function failureCard(kind) {
+  await waitFor(`the ${kind} card`, `!!${card(kind)}`, 30000);
+  await idle();
+  return ev(`(() => { const c = ${card(kind)}; return {
+    tone: ['warn', 'error'].filter((x) => c.classList.contains(x)), text: c.innerText,
+    tag: c.querySelector('.err-tag')?.textContent || null, help: c.querySelector('.err-help')?.getAttribute('href') || null,
+    actions: [...c.querySelectorAll('.actions button')].map((b) => b.dataset.act || 'resume'),
+    network: c.innerText.includes(__e2e.t('err_network')),
+  }; })()`);
+}
+
+test('a request the model\'s safeguards flag gets its own card: change model or a new session, never retried', { skip, timeout: 90000 }, async () => {
+  // a Code session on the account, as in the owner's screenshot
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'clauderust-e2e-flag-'));
+  folders.push(cwd);
+  const conv = await ev(`__e2e.invoke('create_conversation', { req: { kind: 'code', cwd: ${S(cwd)}, options: { worktree: false, engine: 'claude-code', permission_mode: 'default' } } })`);
+  made.push(conv.id);
+  failed.safeguards = conv.id;
+  await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${S(conv.id)} } })`);
+  // (its own view: the last chat's composer is gone)
+  await waitFor('the session', `document.querySelector('#view .topbar .code-topinfo')?.textContent === ${S(path.basename(cwd))} && !!document.querySelector('#view .composer textarea')`);
+  const said = () => logLines().filter((l) => typeof l.said === 'string' && l.said.includes('get flagged')).length;
+  const api = mock.requests.length;
+  assert.ok(await ev(`__e2e.type('e2e please get flagged')`), 'the send button is enabled');
+  const c = await failureCard('safeguards');
+  assert.deepEqual(c.tone, ['warn'], 'a notice, not a red failure');
+  assert.ok(!c.network && !NETWORK.test(c.text), c.text);
+  assert.match(c.text, /Sonnet 5\.5’s safeguards flagged this request|Sonnet 5\.5 modelinin güvenlik önlemleri/);
+  assert.equal(c.tag, 'cyber');
+  assert.equal(c.help, 'https://support.claude.com/en/articles/8106465');
+  assert.deepEqual(c.actions, ['new', 'model'], 'no Retry, no Continue');
+  assert.ok(await ev(`${card('safeguards')}.innerText.includes('Details: \`[cyber]\`') || !!${card('safeguards')}.querySelector('details.err-raw')`), 'the CLI\'s words under Details');
+  // nothing is sent again by the app, to this model or another
+  await sleep(2000);
+  assert.equal(said(), 1, JSON.stringify(logLines().filter((l) => l.said)));
+  assert.equal(await ev(`__e2e.running()`), false);
+  assert.equal(mock.requests.length, api, 'no turn went to the API either');
+  // "Choose another model": the composer's model menu
+  await ev(`${card('safeguards')}.querySelector('[data-act=model]').click()`);
+  await waitFor('the model menu', `!!document.querySelector('.popover [role=menuitemradio]')`);
+  await ev(`document.querySelector('.popover').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await waitFor('the menu to close', `!document.querySelector('.popover')`);
+  // "New session": a new Code session in the same folder, on the same engine, with nothing sent
+  await ev(`${card('safeguards')}.querySelector('[data-act=new]').click()`);
+  const id = await waitFor('the new session', `__e2e.store.route.name === 'chat' && __e2e.store.route.params.id !== ${S(conv.id)} && __e2e.store.route.params.id`);
+  made.push(id);
+  const fresh = await ev(`__e2e.invoke('conversation_meta', { id: ${S(id)} })`);
+  assert.deepEqual([fresh.kind, fresh.cwd, fresh.options?.engine], ['code', cwd, 'claude-code']);
+  await sleep(500);
+  assert.equal(said(), 1, 'the flagged request was not sent again');
+});
+
+test('an expired sign-in says so and offers signing in again, then Retry', { skip, timeout: 60000 }, async () => {
+  failed.sign_in = await newChat('e2e my expired sign-in');
+  const c = await failureCard('cli_sign_in_expired');
+  assert.deepEqual(c.tone, ['error']);
+  assert.ok(!c.network && !NETWORK.test(c.text), c.text);
+  assert.match(c.text, /sign-in to Claude has expired|oturumunuzun süresi doldu/);
+  assert.deepEqual(c.actions.slice(0, 2), ['sign_in', 'retry']);
+  // "Sign in again": Settings → Account, where the sign-in is
+  await ev(`${card('cli_sign_in_expired')}.querySelector('[data-act=sign_in]').click()`);
+  await waitFor('Settings on Account', `document.querySelector('.settings [data-tab=account]')?.getAttribute('aria-selected') === 'true'`);
+  await ev(`document.querySelector('.modal [data-close]').click()`);
+  await waitFor('Settings to close', `!document.querySelector('.settings')`);
+});
+
+test('a usage limit is a notice that says when it resets', { skip, timeout: 60000 }, async () => {
+  failed.usage = await newChat('e2e I hit the usage limit');
+  const c = await failureCard('cli_usage_limit');
+  assert.deepEqual(c.tone, ['warn']);
+  assert.ok(!c.network && !NETWORK.test(c.text), c.text);
+  assert.match(c.text, /It resets 5pm \(Europe\/Istanbul\)\.|Sınır 5pm \(Europe\/Istanbul\) itibarıyla sıfırlanır\./);
+  assert.ok(c.actions.includes('retry'));
+});
+
+test('screenshots of the failure cards, dark and in Turkish', { skip: skip || !process.env.CLAUDERUST_E2E_CARD_SHOTS, timeout: 90000 }, async () => {
+  const shots = process.env.CLAUDERUST_E2E_CARD_SHOTS;
+  fs.mkdirSync(shots, { recursive: true });
+  const old = await ev(`__e2e.invoke('get_settings')`);
+  await ev(`__e2e.invoke('save_settings', { patch: { language: 'tr', theme: 'system' } })`);
+  try {
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await sleep(500);
+    await waitFor('the app to start', STARTED, 60000);
+    await ev(PRELUDE);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    for (const [name, kind] of [['safeguards', 'safeguards'], ['sign_in', 'cli_sign_in_expired'], ['usage', 'cli_usage_limit']]) {
+      await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${S(failed[name])} } })`);
+      await waitFor(`the ${kind} card`, `__e2e.store.route.params?.id === ${S(failed[name])} && !!${card(kind)} && document.documentElement.dataset.theme === 'dark'`);
+      assert.match(await ev(`${card(kind)}.innerText`), /[ğışöüç]/i, 'in Turkish');
+      await ev(`${card(kind)}.querySelector('details')?.setAttribute('open', '')`);
+      await ev(`${card(kind)}.scrollIntoView({ block: 'center' })`);
+      await sleep(400);
+      // the reply with its card, and some room around it
+      const r = await ev(`(() => { const b = ${card(kind)}.closest('.turn').getBoundingClientRect(); return { x: Math.max(0, b.x - 16), y: Math.max(0, b.y - 16), width: b.width + 32, height: b.height + 32 }; })()`);
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { ...r, scale: 1 } });
+      fs.writeFileSync(path.join(shots, `${name}-dark-tr.png`), Buffer.from(shot.result.data, 'base64'));
+    }
+  } finally {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    await ev(`__e2e.invoke('save_settings', { patch: { language: ${S(old.language)}, theme: ${S(old.theme)} } })`);
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await sleep(500);
+    await waitFor('the app to start', STARTED, 60000);
+    await ev(PRELUDE);
+  }
 });
 
 test('no uncaught errors in the page', { skip }, () => {

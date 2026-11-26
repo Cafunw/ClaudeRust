@@ -655,7 +655,8 @@ fn a_cli_that_dies_mid_reply_leaves_the_reply_so_far_with_its_error() {
         assert_eq!(path.len(), 2);
         let a = &path[1];
         assert_eq!(a.content, text("Partial answer"), "what had streamed in is kept");
-        assert_eq!(a.meta["error"], json!({"message": err, "kind": "claude_code", "status": 0}));
+        // a CLI that quit is said as such (its last words under Details), not as the connection they name
+        assert_eq!(a.meta["error"], json!({"message": err, "kind": "cli_exited", "status": 0}));
         assert!(a.meta["stop_reason"].is_null() && a.meta["stopped"].is_null(), "unfinished, not stopped: {}", a.meta);
         assert_eq!(h.cli.runs()[0].exit, Some(1));
     });

@@ -307,7 +307,9 @@ fn cut_answer(v: &Value) -> AppResult<(String, bool)> {
 fn one_shot_text(v: &Value) -> AppResult<String> {
     match v["result"].as_str() {
         Some(r) if v["is_error"] != true => Ok(r.to_string()),
-        r => Err(AppError::coded("claude_code", Value::Null, format!("Claude Code couldn't answer: {}", truncate_chars(r.unwrap_or_default(), 300)))),
+        // coded as a turn's failure is, so a toast says the sign-in, the limit or the flag as the reply's card does
+        Some(r) if !r.trim().is_empty() => Err(turn_error(truncate_chars(r, 600), v, &Value::Null)),
+        _ => Err(AppError::coded("claude_code", Value::Null, "Claude Code couldn't answer.")),
     }
 }
 
@@ -2644,22 +2646,38 @@ async fn after_stop<R: Runtime>(app: AppHandle<R>, st: Arc<AppState>, conv_id: S
     st.cc_warm.done(&conv_id);
 }
 
-/// A failed turn as the UI says it (ui/js/errors.js): coded by what the CLI said, the usage limit with when it
-/// resets, and the API's failures as the API engine has them (`result` is the CLI's, null when none came).
+/// A failed turn as the UI says it (ui/js/errors.js): coded by what the CLI said (the texts of Claude Code 2.1.326,
+/// and of CLIs before it), the usage limit with when it resets, and the API's failures as the API engine has them
+/// (`result` is the CLI's, null when none came). Only a connection that failed or timed out is a network error: a
+/// failure the CLI says in words of its own is told by them (`claude_code`), never as the network.
 fn turn_error(message: String, result: &Value, limits: &Value) -> AppError {
     let lower = message.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     // the API's status: in the result (`api_error_status`), or the text of a CLI before it ("API Error: 529 {…}")
     let status = result["api_error_status"].as_u64().or_else(|| message.strip_prefix("API Error: ")?.get(..3)?.parse().ok());
-    if message.contains("Not logged in") || message.contains("/login") || status == Some(401) {
+    // the model's safeguards (the API's "refusal", which the CLI ends the turn on): the app never retries it
+    if has(&["safeguards flagged", "usage policy", "legal/aup", "content filtering policy"]) {
+        return AppError::coded("safeguards", flag_params(&message), message);
+    }
+    if lower.contains("not logged in") {
         return AppError::coded("cli_not_signed_in", Value::Null, "You're not signed in to Claude. Open Settings → Account and sign in with your Claude account (or add an API key).");
     }
-    if lower.contains("usage limit") || lower.contains("hit your limit") {
-        let key = limits["limiting"].as_str();
-        let resets = limits["limits"].as_array().into_iter().flatten().find(|l| key.is_some() && l["key"].as_str() == key).map(|l| l["resets_at"].clone());
-        return AppError::coded("cli_usage_limit", resets.filter(|r| r.is_number()).map_or(Value::Null, |r| json!({"resets_at": r})), message);
+    if lower.contains("invalid api key") {
+        return AppError::Api { status: 401, kind: "authentication_error".into(), message };
     }
-    if lower.contains("credit balance is too low") {
+    // "Failed to authenticate: OAuth session expired and could not be refreshed", "OAuth token revoked · Please run /login"…
+    if status == Some(401) || has(&["failed to authenticate", "/login", "auth login", "log in again", "sign in again", "login expired", "oauth token"]) {
+        return AppError::coded("cli_sign_in_expired", Value::Null, message);
+    }
+    // "Server is temporarily limiting requests (not your usage limit)" is a rate limit
+    if has(&["hit your limit", "out of extra usage", "usage allocation", "usage limit is set to"]) || (lower.contains("usage limit") && !lower.contains("not your usage limit")) {
+        return AppError::coded("cli_usage_limit", usage_resets(&message, limits), message);
+    }
+    if has(&["credit balance", "billing"]) {
         return AppError::coded("credit_low", Value::Null, message);
+    }
+    if has(&["issue with the selected model", "may not exist or you may not have access", "not available on your", "requires usage credits"]) || (status == Some(404) && lower.contains("model")) {
+        return AppError::coded("model_unavailable", Value::Null, message);
     }
     if is_resume_lost(&message) {
         return AppError::coded("cli_session_lost", Value::Null, message);
@@ -2667,17 +2685,51 @@ fn turn_error(message: String, result: &Value, limits: &Value) -> AppError {
     if result["terminal_reason"] == "prompt_too_long" || lower.starts_with("prompt is too long") {
         return AppError::coded("prompt_too_long", Value::Null, message);
     }
-    // no answer at all: the connection (the CLI after its retries, or its older "API Error: Connection error.")
-    let no_answer = result["terminal_reason"] == "api_error" || (lower.starts_with("api error") && ["connection", "timed out", "econn", "fetch failed"].iter().any(|w| lower.contains(w)));
+    if result.is_null() && message.starts_with("Claude Code exited unexpectedly") {
+        return AppError::coded("cli_exited", Value::Null, message);
+    }
+    // no answer at all: the connection, after the CLI's retries ("Connection dropped (ECONNRESET)"), or a timeout
+    let unreached = (result["terminal_reason"] == "api_error" || lower.starts_with("api error"))
+        && has(&["connection", "timed out", "timeout", "econn", "etimedout", "enotfound", "eai_again", "fetch failed", "socket hang up"]);
     let kind = match status {
         Some(529) => "overloaded_error",
         Some(429) => "rate_limit_error",
         Some(s) if s >= 500 => "api_error",
         Some(_) => "invalid_request_error",
-        None if no_answer => "network",
+        None if has(&["overloaded", "high load"]) => "overloaded_error",
+        None if has(&["rate limit", "limiting requests"]) => "rate_limit_error",
+        None if unreached => "network",
         None => return AppError::coded("claude_code", Value::Null, message),
     };
     AppError::Api { status: status.unwrap_or(0) as u16, kind: kind.into(), message }
+}
+
+/// What a safeguards flag names, each only in the CLI's own short form: the model ("Sonnet 5.5's safeguards
+/// flagged…") and the category ("Details: `[cyber]`", which the CLI limits to `[a-z0-9_/]{1,48}`).
+fn flag_params(message: &str) -> Value {
+    let model = message.split_once("'s safeguards flagged").map(|(m, _)| m.rsplit(": ").next().unwrap_or(m).trim()).filter(|m| (1..=40).contains(&m.len()) && *m != "This model");
+    let category = message.split_once("Details: `[").and_then(|(_, r)| r.split_once(']')).map(|(c, _)| c).filter(|c| (1..=48).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'/'));
+    let mut p = serde_json::Map::new();
+    if let Some(m) = model {
+        p.insert("model".into(), json!(m));
+    }
+    if let Some(c) = category {
+        p.insert("category".into(), json!(c));
+    }
+    if p.is_empty() { Value::Null } else { Value::Object(p) }
+}
+
+/// When a usage limit resets: from the plan's limits the CLI reported, from an older CLI's "Claude AI usage limit
+/// reached|<unix seconds>", or the CLI's own words ("You've hit your limit · resets 5pm (Europe/Istanbul)").
+fn usage_resets(message: &str, limits: &Value) -> Value {
+    let key = limits["limiting"].as_str();
+    let at = limits["limits"].as_array().into_iter().flatten().find(|l| key.is_some() && l["key"].as_str() == key).map(|l| l["resets_at"].clone()).filter(Value::is_number);
+    let at = at.or_else(|| message.rsplit_once('|')?.1.trim().parse::<i64>().ok().map(|s| json!(s * 1000)));
+    if let Some(at) = at {
+        return json!({"resets_at": at});
+    }
+    let said = message.split_once("resets ").and_then(|(_, r)| r.lines().next()).map(|s| s.trim().trim_end_matches('.')).filter(|s| (1..=60).contains(&s.chars().count()));
+    said.map_or(Value::Null, |s| json!({"resets": s}))
 }
 
 /// A failure as a row's meta keeps it: what the UI reads to say it, as the API engine stores its own.
@@ -2894,7 +2946,8 @@ mod tests {
         assert!(out["message"].as_str().unwrap().starts_with("You're not signed in"), "{out}");
         assert_eq!(coded("Claude AI usage limit reached|1795536000", &limits)["params"], json!({"resets_at": 1_795_536_000_000i64}));
         let unknown = coded("You've hit your limit · resets 5pm", &json!({"limiting": "opus"}));
-        assert_eq!((unknown["kind"].as_str(), unknown.get("params")), (Some("cli_usage_limit"), None));
+        assert_eq!((unknown["kind"].as_str(), &unknown["params"]), (Some("cli_usage_limit"), &json!({"resets": "5pm"})));
+        assert_eq!(coded("You've hit your limit", &Value::Null).get("params"), None);
         assert_eq!(coded("Credit balance is too low", &Value::Null)["kind"], "credit_low");
         assert_eq!(coded("No conversation found with session ID: x", &Value::Null)["kind"], "cli_session_lost");
         let other = coded("Something odd", &Value::Null);
@@ -2921,7 +2974,7 @@ mod tests {
         assert_eq!(old("API Error: Connection error."), k("network", 0));
         assert_eq!(old("API Error: Request timed out."), k("network", 0));
         assert_eq!(old("API Error: Claude's response exceeded the 64 output token maximum."), k("claude_code", 0));
-        assert_eq!(api("API Error: 401 OAuth token expired · Please run /login", json!(401), "api_error").0, "cli_not_signed_in");
+        assert_eq!(api("API Error: 401 OAuth token expired · Please run /login", json!(401), "api_error").0, "cli_sign_in_expired");
 
         let said = json!({"is_error": true, "result": "Not logged in · Please run /login"});
         assert!(echoes_error(&json!([{"type": "text", "text": "Not logged in · Please run /login\n"}]), &said));
@@ -2954,10 +3007,68 @@ mod tests {
         assert_eq!(cut_answer(&whole).unwrap(), ("the whole rewrite".to_string(), false));
         assert_eq!(cut_answer(&resumed).unwrap(), (String::new(), true));
         assert_eq!(cut_answer(&all_cut).unwrap(), (String::new(), true));
-        // other failures stay errors, and one_shot's callers still get the error for a cut one
-        assert_eq!(cut_answer(&json!({"is_error": true, "result": "Not logged in · Please run /login"})).unwrap_err().kind(), "claude_code");
+        // other failures stay errors, coded as a turn's are, and one_shot's callers still get the error for a cut one
+        assert_eq!(cut_answer(&json!({"is_error": true, "result": "Not logged in · Please run /login"})).unwrap_err().kind(), "cli_not_signed_in");
+        assert_eq!(one_shot_text(&json!({"is_error": true, "result": "Failed to authenticate: OAuth session expired and could not be refreshed"})).unwrap_err().kind(), "cli_sign_in_expired");
         assert_eq!(one_shot_text(&all_cut).unwrap_err().kind(), "claude_code");
+        assert_eq!(one_shot_text(&json!({"is_error": true})).unwrap_err().kind(), "claude_code");
         assert_eq!(one_shot_text(&whole).unwrap(), "the whole rewrite");
+    }
+
+    #[test]
+    fn every_failure_is_told_by_what_the_cli_said_and_only_a_lost_connection_is_the_network() {
+        // the texts Claude Code 2.1.326 ends a turn with (from its binary and the owner's screenshot), and older ones;
+        // a turn that ended on them has `terminal_reason: "api_error"` and no status
+        let kind = |text: &str| {
+            let r = json!({"type": "result", "subtype": "success", "is_error": true, "result": text, "terminal_reason": "api_error", "api_error_status": null});
+            let e = serde_json::to_value(turn_error(text.into(), &r, &Value::Null)).unwrap();
+            // (all but "Not logged in", which the app says in its own English)
+            assert!(e["message"] == text || e["kind"] == "cli_not_signed_in", "the CLI's words stay the detail: {e}");
+            (e["kind"].as_str().unwrap().to_string(), e["status"].as_u64().unwrap(), e.get("params").cloned().unwrap_or_default())
+        };
+        let is = |text: &str, k: &str| assert_eq!(kind(text).0, k, "{text}");
+
+        // the safeguards: the screenshot's text (print mode, a known model), the other forms, an older CLI's
+        let flagged = "API Error: Sonnet 5.5's safeguards flagged this session (https://www.anthropic.com/legal/aup). You may be seeing this for the first time on a Sonnet model: Sonnet 5.5 is more capable and has stronger safeguards as a result, which can sometimes flag non-cybersecurity work. We're improving these safeguards to reduce the amount of incorrectly flagged messages. Claude Code can't respond to your last message with Sonnet 5.5.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[cyber]`\n\nRequest ID: req_011ChRnZXLRbaq2517KFWm8B\n\nMessage ID: msg_011ChRnZXWLb9u8RcP4dKv3d";
+        assert_eq!(kind(flagged), ("safeguards".into(), 0, json!({"model": "Sonnet 5.5", "category": "cyber"})));
+        let message = "API Error: Opus 4.7's safeguards flagged this message (https://www.anthropic.com/legal/aup). This sometimes happens with safe, normal conversations. Claude Code can't respond to this message with Opus 4.7.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465";
+        assert_eq!(kind(message).2, json!({"model": "Opus 4.7"}));
+        assert_eq!(kind("API Error: This model's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate coding and cybersecurity tasks. Learn more: https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude").2, Value::Null);
+        is("API Error: Claude can't help with this. Start a new session to continue.\n\nLearn more: https://www.anthropic.com/legal/aup", "safeguards");
+        is("API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup). Please double press esc to edit your last message or start a new session for Claude Code to assist with a different task.", "safeguards");
+        is("API Error: Output blocked by content filtering policy", "safeguards");
+        // a category outside the CLI's own form isn't passed on
+        assert_eq!(kind("API Error: X's safeguards flagged this session. Details: `[<b>]`").2, json!({"model": "X"}));
+
+        // the sign-in: missing, expired or revoked; a rejected API key is the API engine's
+        is("Not logged in · Please run /login", "cli_not_signed_in");
+        is("Failed to authenticate: OAuth session expired and could not be refreshed", "cli_sign_in_expired");
+        is("Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.", "cli_sign_in_expired");
+        is("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs.", "cli_sign_in_expired");
+        is("Login expired · Please run /login", "cli_sign_in_expired");
+        assert_eq!(kind("Invalid API key · Please run /login"), ("authentication_error".into(), 401, Value::Null));
+
+        // the plan's limits (when it resets, when said), credit, and a rate limit that says it isn't one
+        is("You're out of extra usage", "cli_usage_limit");
+        is("Your group's usage limit is set to $0", "cli_usage_limit");
+        assert_eq!(kind("Claude AI usage limit reached|1795536000").2, json!({"resets_at": 1_795_536_000_000i64}));
+        assert_eq!(kind("You've hit your limit · resets 5pm (Europe/Istanbul)").2, json!({"resets": "5pm (Europe/Istanbul)"}));
+        is("Credit balance is too low", "credit_low");
+        assert_eq!(kind("API Error: Server is temporarily limiting requests (not your usage limit)").0, "rate_limit_error");
+        is("API Error: Fable is experiencing high load. Switch to Sonnet.", "overloaded_error");
+
+        // a model this account can't use
+        is("There's an issue with the selected model (claude-nope). It may not exist or you may not have access to it. Run /model to pick a different model.", "model_unavailable");
+        is("Fable 5 requires usage credits.", "model_unavailable");
+
+        // the connection and timeouts: the network; anything else keeps its own words, never the network
+        assert_eq!(kind("API Error: Request timed out. Check your internet connection and proxy settings"), ("network".into(), 0, Value::Null));
+        is("API Error: Connection error.", "network");
+        is("API Error: Unable to connect to API (ECONNREFUSED)", "network");
+        is("API Error: Something odd happened. It had more to say.", "claude_code");
+        is("API Error: The API is temporarily unavailable", "claude_code");
+        let crashed = turn_error("Claude Code exited unexpectedly:\nSegmentation fault".into(), &Value::Null, &Value::Null);
+        assert_eq!(crashed.kind(), "cli_exited");
     }
 
     #[test]

@@ -633,7 +633,13 @@ input[type=checkbox]:disabled { opacity: .5; cursor: default; }
 .notice.error { background: var(--danger-soft); color: var(--danger); }
 .notice.warn { background: rgba(227, 181, 91, 0.14); color: var(--warn); }
 .notice .grow { line-height: 1.45; }
-.notice .actions { display: flex; gap: 6px; margin-top: 8px; }
+.notice .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.notice .actions:empty { display: none; }
+/* a failure's own first sentence, the category a safeguards flag names, its "Learn more" (full strength, as .err-raw) */
+.err-said { margin-top: 2px; overflow-wrap: anywhere; }
+.err-tags { margin-top: 6px; }
+.err-tag { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 6px; font-family: var(--font-mono); font-size: 12px; line-height: 18px; }
+.err-help { margin-left: 4px; color: inherit; text-decoration: underline; }
 .err-raw { margin-top: 4px; font-size: 12px; }
 /* full strength: the notice's colour on its tint is already near the AA limit at 12px */
 .err-raw summary { cursor: pointer; }

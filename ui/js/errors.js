@@ -55,16 +55,28 @@ export const ERROR_TEXT = {
   rate_limit_error: () => t('err_rate_limit'),
   overloaded_error: () => t('err_overloaded'),
   credit_low: ['Your credit balance is too low. Add credits to your Anthropic account, or use your Claude account.', 'Kredi bakiyeniz çok düşük. Anthropic hesabınıza kredi ekleyin veya Claude hesabınızı kullanın.'],
+  billing_error: ['There’s a billing problem with your Anthropic account. Check its billing, or use your Claude account.', 'Anthropic hesabınızda bir faturalandırma sorunu var. Faturalandırmayı kontrol edin veya Claude hesabınızı kullanın.'],
   prompt_too_long: ['This conversation is now longer than the model can take in. Start a new chat, or remove some large attachments.', 'Bu sohbet artık modelin alabileceğinden uzun. Yeni bir sohbet başlatın ya da büyük ekleri kaldırın.'],
+  // the model's safeguards flagged the request (the CLI's "…'s safeguards flagged this session", the API's content filter)
+  safeguards: (p, lang) => (lang === 'tr'
+    ? `${p.model ? `${p.model} modelinin` : 'Modelin'} güvenlik önlemleri bu isteği işaretledi. Bu bir bağlantı sorunu değil: isteği yeni bir oturumda farklı ifade edebilir ya da başka bir model seçebilirsiniz.`
+    : `${p.model ? `${p.model}’s` : 'The model’s'} safeguards flagged this request. This isn’t a connection problem: you can rephrase the request in a new session, or choose another model.`),
+  model_unavailable: ['This model isn’t available to your account. Choose another model.', 'Bu model hesabınızda kullanılamıyor. Başka bir model seçin.'],
   // Claude Code (the Claude account's engine)
   claude_code: ['Claude Code stopped with an error.', 'Claude Code bir hatayla durdu.'],
   cli_timeout: (p, lang) => (lang === 'tr' ? `Claude ${took(p.s, lang)} içinde yanıt vermedi.` : `Claude didn’t answer within ${took(p.s, lang)}.`),
   cli_not_installed: ['Claude Code isn’t installed (or wasn’t found). Install it from claude.com/claude-code, or set its path in Settings → Code.', 'Claude Code kurulu değil (ya da bulunamadı). claude.com/claude-code adresinden kurun veya yolunu Ayarlar → Kod bölümünde girin.'],
   cli_start_failed: ['Could not start Claude Code ({path}).', 'Claude Code başlatılamadı ({path}).'],
   cli_not_signed_in: ['You’re not signed in to Claude. Open Settings → Account and sign in with your Claude account (or add an API key).', 'Claude’da oturum açık değil. Ayarlar → Hesap bölümünden Claude hesabınızla oturum açın (veya bir API anahtarı ekleyin).'],
-  cli_usage_limit: (p, lang) => (lang === 'tr'
-    ? `Claude planınızın kullanım sınırına ulaştınız. ${p.resets_at ? `Sınır ${when(p.resets_at, lang)} itibarıyla sıfırlanır.` : 'Sıfırlandığında yeniden deneyin.'}`
-    : `You’ve reached your Claude plan’s usage limit. ${p.resets_at ? `It resets ${when(p.resets_at, lang)}.` : 'Try again once it resets.'}`),
+  cli_sign_in_expired: ['Your sign-in to Claude has expired. Sign in again in Settings → Account, then retry.', 'Claude oturumunuzun süresi doldu. Ayarlar → Hesap bölümünden yeniden oturum açın, sonra yeniden deneyin.'],
+  // when it resets: a time the CLI reported, or its own words for it ("5pm (Europe/Istanbul)")
+  cli_usage_limit: (p, lang) => {
+    const at = p.resets_at ? when(p.resets_at, lang) : p.resets;
+    return lang === 'tr'
+      ? `Claude planınızın kullanım sınırına ulaştınız. ${at ? `Sınır ${at} itibarıyla sıfırlanır.` : 'Sıfırlandığında yeniden deneyin.'}`
+      : `You’ve reached your Claude plan’s usage limit. ${at ? `It resets ${at}.` : 'Try again once it resets.'}`;
+  },
+  cli_exited: ['Claude Code quit before it finished answering.', 'Claude Code yanıtı bitirmeden kapandı.'],
   cli_session_lost: ['Claude Code no longer has this conversation’s session. Send the message again to start a new one.', 'Claude Code bu sohbetin oturumunu artık bulamıyor. Yeni bir oturum için mesajı yeniden gönderin.'],
   cc_history_replayed: ['This chat goes on in a new Claude Code session, rebuilt from its history.', 'Bu sohbet, geçmişinden yeniden kurulan yeni bir Claude Code oturumunda sürüyor.'],
   cc_history_partial: ['This chat goes on in a new Claude Code session, rebuilt from its history; some of its oldest messages or attachments were too much to include.', 'Bu sohbet, geçmişinden yeniden kurulan yeni bir Claude Code oturumunda sürüyor; en eski mesajlarından ya da eklerinden bazıları eklenemeyecek kadar fazlaydı.'],
