@@ -14,12 +14,16 @@
 //   "... artifact ..."            -> an HTML artifact: a fragment with no colours of its own
 //   a tool result                 -> "Done: <the result>"
 //   anything else                 -> "Answer <n> to <text>. ..." in pieces
+// A request for the next message the person may send (prompt_suggest.rs) gets SUGGESTION (TR_SUGGESTION when the
+// exchange is in Turkish) and is kept in `suggestions`; any other non-streaming request gets a title.
 import http from 'node:http';
 import path from 'node:path';
 
 export const TEST_KEY = 'sk-ant-test';
 export const TITLE = 'E2E smoke chat';
 export const ARTIFACT_ERROR = 'e2e artifact failure';
+export const SUGGESTION = 'Show me an example of that';
+export const TR_SUGGESTION = 'Bunu adım adım, gerçek bir örnekle ve kısa bir özetle göster';
 
 const artifact = (identifier, body) => `Here it is.\n\n<antArtifact identifier="${identifier}" type="text/html" title="E2E ${identifier}">\n${body}\n</antArtifact>\n\nDone.`;
 const PAGE = artifact('page', '<h1 id="e2e-title">Hello from the artifact</h1>\n<p id="e2e-text">This text has to be readable in either theme.</p>');
@@ -188,10 +192,10 @@ async function stream(res, body, mock) {
 }
 
 /** Start the mock on a free port. `requests` gets the body of every
- *  streaming Messages request; set `cwd` for the Write tool's folder, and
- *  `noTitles` to refuse title requests. */
+ *  streaming Messages request and `suggestions` of every request for a suggested next message; set `cwd` for
+ *  the Write tool's folder, and `noTitles` to refuse title requests. */
 export async function startMock() {
-  const mock = { url: '', requests: [], mcpCalls: [], aborted: 0, rejected: 0, cwd: null, noTitles: false, close: null };
+  const mock = { url: '', requests: [], suggestions: [], mcpCalls: [], aborted: 0, rejected: 0, cwd: null, noTitles: false, close: null };
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
@@ -211,6 +215,12 @@ export async function startMock() {
     }
     if (req.method === 'GET' && req.url.startsWith('/v1/models')) { json(res, 200, { data: MODELS, has_more: false, first_id: MODELS[0].id, last_id: MODELS[MODELS.length - 1].id }); return; }
     if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    if (!body.stream && String(body.system || '').startsWith('You predict the next message')) {
+      mock.suggestions.push(body);
+      const tr = /[çğıöşü]/i.test(userText(body.messages.at(-1).content));
+      json(res, 200, { id: 'msg_suggest', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: tr ? TR_SUGGESTION : SUGGESTION }], stop_reason: 'end_turn', usage: { input_tokens: 50, output_tokens: 8 } });
+      return;
+    }
     if (!body.stream && mock.noTitles) {
       json(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'the e2e mock writes no titles now' } });
       return;

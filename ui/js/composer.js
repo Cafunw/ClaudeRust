@@ -10,8 +10,12 @@ import { $, esc, h, showMenu, closeMenu, autoGrow, fileToBase64, attachmentSub, 
 import { hookPreview } from './attachment_preview.js';
 import { expandTemplate, templateForm } from './mcp_resources.js';
 import { openDirectory } from './connector_directory.js';
+import { suggestion, suggestionsOn, takesSuggestion } from './prompt_suggest.js';
+import { announce } from './a11y.js';
 
 const PASTE_AS_FILE = 6000;
+// (each composer's suggestion has an id of its own: the box is described by it)
+let suggestionIds = 0;
 /** The preset styles (prompts.rs style_prompt), labelled style_<id>. */
 export const PRESET_STYLES = ['normal', 'concise', 'explanatory', 'formal', 'learning'];
 
@@ -162,6 +166,7 @@ export function createComposer(opts) {
     <div class="attachments hidden"></div>
     <div class="cbox">
       <textarea rows="1" spellcheck="true" aria-label="${esc(t('composer_label'))}" placeholder="${esc(opts.placeholder || t('help_today'))}"></textarea>
+      <div class="ghost-suggest" hidden><span class="gs-text" aria-hidden="true"></span><kbd class="gs-key" aria-hidden="true">${esc(t('suggest_key'))}</kbd><span class="sr-only" id="gs-${++suggestionIds}"></span></div>
       <button class="send-btn" data-act="send" aria-label="${t('send')}" disabled>${icon('arrowUp', 16)}</button>
     </div>
     <div class="composer-bar">
@@ -179,6 +184,10 @@ export function createComposer(opts) {
   const sendBtn = $('[data-act=send]', el);
   const attEl = $('.attachments', el);
   const activeEl = $('.active-tools', el);
+  // the suggested next message (prompt_suggest.js): ghost text over the empty box until Tab takes it
+  const sugg = suggestion();
+  const ghost = $('.ghost-suggest', el);
+  const placeholder = ta.placeholder;
 
   const convId = () => ((opts.context && opts.context()) || {}).conversationId;
   const fastOff = () => fastUnavailable.has(convId());
@@ -283,6 +292,7 @@ export function createComposer(opts) {
   }
 
   function renderAttachments() {
+    if (attachments.length) dismissSuggestion();
     attEl.classList.toggle('hidden', attachments.length === 0);
     attEl.innerHTML = '';
     for (const a of attachments) {
@@ -367,6 +377,7 @@ export function createComposer(opts) {
     }
     let text = ta.value;
     if ((!text.trim() && !attachments.length) || busy || attachments.some((a) => a.loading)) return false;
+    dismissSuggestion();
     busy = true; updateSend();
     const atts = attachments.slice();
     try {
@@ -629,6 +640,7 @@ export function createComposer(opts) {
   });
   const saveDraft = () => { if (opts.draftKey) store.drafts.set(opts.draftKey, ta.value); };
   ta.addEventListener('input', () => {
+    dismissSuggestion();
     autoGrow(ta);
     updateSend();
     saveDraft();
@@ -636,6 +648,12 @@ export function createComposer(opts) {
   attachSuggest(ta, { context: cmdContext, anchor: el, onPick: (p) => { if (p.type === '/' && p.item.kind === 'builtin' && !p.item.hint) send(); } });
   ta.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    // (with none showing, Tab moves the focus as everywhere)
+    if (sugg.shown() && takesSuggestion(e, !ta.value)) {
+      e.preventDefault();
+      takeSuggestion();
+      return;
+    }
     const sendOnEnter = store.settings.send_on_enter !== false;
     if (e.key === 'Enter' && ((sendOnEnter && !e.shiftKey && !e.ctrlKey && !e.metaKey) || (!sendOnEnter && (e.ctrlKey || e.metaKey)))) {
       e.preventDefault();
@@ -682,14 +700,50 @@ export function createComposer(opts) {
   requestAnimationFrame(() => autoGrow(ta));
   // a narrower box wraps the placeholder (or the text) onto more lines
   let lastWidth = 0;
-  new ResizeObserver(() => { if (ta.offsetWidth !== lastWidth) { lastWidth = ta.offsetWidth; autoGrow(ta); } }).observe(ta);
+  new ResizeObserver(() => { if (ta.offsetWidth !== lastWidth) { lastWidth = ta.offsetWidth; autoGrow(ta); placeGhost(); } }).observe(ta);
+
+  // over the box's first line, as wide as the text (cut short with an ellipsis)
+  function placeGhost() {
+    if (!ghost.hidden) Object.assign(ghost.style, { left: `${ta.offsetLeft}px`, top: `${ta.offsetTop}px`, width: `${ta.offsetWidth}px` });
+  }
+  function drawSuggestion() {
+    const s = sugg.shown();
+    ghost.hidden = !s;
+    // the placeholder would show through it
+    ta.placeholder = s ? '' : placeholder;
+    if (!s) { ta.removeAttribute('aria-describedby'); return; }
+    $('.gs-text', ghost).textContent = s;
+    const said = $('.sr-only', ghost);
+    said.textContent = t('suggest_sr', { text: s });
+    ta.setAttribute('aria-describedby', said.id);
+    placeGhost();
+  }
+  function dismissSuggestion() { if (sugg.dismiss()) drawSuggestion(); }
+  /** Show suggestion `text` if nothing happened here since the reply it follows (`expectSuggestion`). */
+  function offerSuggestion(text) {
+    if (!sugg.offer(text, { on: suggestionsOn(store.settings), empty: !ta.value && !attachments.length, running })) return false;
+    drawSuggestion();
+    // told without taking the focus
+    announce(t('suggest_sr', { text: sugg.shown() }));
+    return true;
+  }
+  function takeSuggestion() {
+    const s = sugg.take();
+    drawSuggestion();
+    if (!s) return;
+    ta.value = s;
+    ta.setSelectionRange(s.length, s.length);
+    autoGrow(ta);
+    updateSend();
+    saveDraft();
+  }
 
   const api = {
     el,
     state: st,
     // not from behind an open dialog (a view redrawn under Settings), which keeps the keyboard
     focus() { if (document.querySelector('.modal-scrim')) return; ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); },
-    setRunning(r, w) { running = r; waiting = !!(r && w); updateSend(); },
+    setRunning(r, w) { running = r; waiting = !!(r && w); if (r) dismissSuggestion(); updateSend(); },
     /** Running, but idle on a Claude Code workflow (a message goes straight in). */
     waiting: () => waiting,
     /** Show messages queued while Claude is responding. */
@@ -704,7 +758,7 @@ export function createComposer(opts) {
         q.appendChild(c);
       });
     },
-    setText(s) { ta.value = s; autoGrow(ta); updateSend(); saveDraft(); },
+    setText(s) { dismissSuggestion(); ta.value = s; autoGrow(ta); updateSend(); saveDraft(); },
     getText() { return ta.value; },
     setState(patch) { Object.assign(st, patch); refreshBar(); },
     /** Change options as the menus do (saved to the conversation, if any). */
@@ -718,9 +772,15 @@ export function createComposer(opts) {
     setDrag(on) { el.classList.toggle('drag', on); },
     openModelMenu() { modelMenu($('[data-act=model]', el)); },
     openModeMenu() { const b = $('[data-act=mode]', el); if (b) modeMenu(b); },
-    insertText(s) { const p = ta.selectionStart; ta.value = ta.value.slice(0, p) + s + ta.value.slice(ta.selectionEnd); ta.setSelectionRange(p + s.length, p + s.length); autoGrow(ta); updateSend(); ta.focus(); },
+    insertText(s) { dismissSuggestion(); const p = ta.selectionStart; ta.value = ta.value.slice(0, p) + s + ta.value.slice(ta.selectionEnd); ta.setSelectionRange(p + s.length, p + s.length); autoGrow(ta); updateSend(); ta.focus(); },
     send,
     refresh: refreshBar,
+    /** A reply ended well here: its suggested next message may show when it comes (`offerSuggestion`). */
+    expectSuggestion() { sugg.expect(); },
+    offerSuggestion,
+    dismissSuggestion,
+    /** The suggestion that shows ('' when none). */
+    suggestion: () => sugg.shown(),
   };
   store.activeComposer = api;
   return api;

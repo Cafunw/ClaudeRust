@@ -23,6 +23,8 @@
 //     account without it, unless the message says "fast works"
 //     a message with shouldQuery false (an earlier conversation) is taken in, unanswered, and a
 //     generate_session_title request gets "E2E account chat"
+//     with --prompt-suggestions, a turn that ended well is followed 300 ms later by a prompt_suggestion line,
+//     "Tell me more about <the start of the text>"
 // Each start, with its arguments, what it read and its exit, is logged to log.jsonl beside it, with its pid.
 const fs = require('fs');
 const path = require('path');
@@ -155,6 +157,8 @@ function turns() {
       await say(`Account answer to ${text}. The fake CLI streams this reply in pieces.`, 80);
     }
     write({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, num_turns: 1, result: '', session_id: sid, total_cost_usd: 0.001, usage: { input_tokens: 10, output_tokens: 5 } });
+    // as the real CLI: after the result, from a request of its own
+    if (has('--prompt-suggestions')) setTimeout(() => write({ type: 'prompt_suggestion', suggestion: `Tell me more about ${text.slice(0, 30)}`, uuid: `suggestion-${m}`, session_id: sid }), 300);
   };
   readline.createInterface({ input: process.stdin }).on('line', (line) => {
     let v;

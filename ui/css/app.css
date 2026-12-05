@@ -376,6 +376,15 @@ input[type=checkbox]:disabled { opacity: .5; cursor: default; }
   max-height: 40vh; min-height: 31px; padding: 5px 0; display: block; color: var(--text-0);
 }
 .composer textarea::placeholder { color: var(--text-3); }
+/* a suggested next message (prompt_suggest.js): over the empty box's first line in the placeholder's colour,
+   cut short with an ellipsis, then its key; composer.js places it on the textarea */
+.ghost-suggest { position: absolute; display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 15px; line-height: 21px; pointer-events: none; }
+.ghost-suggest[hidden] { display: none; }
+.ghost-suggest .gs-text { color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ghost-suggest .gs-key {
+  flex: none; font-family: var(--font-mono); font-size: 11px; line-height: 16px; padding: 0 5px; color: var(--text-2);
+  border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--bg-1);
+}
 .composer-bar { display: flex; align-items: center; gap: 2px; margin-top: 6px; padding: 0 2px; min-height: 32px; }
 .composer-note { font-size: 12px; color: var(--text-3); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 10px; }
 /* a narrow composer (small window, artifact beside it): the note gets a line of its own instead of a stub */

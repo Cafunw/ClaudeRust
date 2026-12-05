@@ -3162,6 +3162,30 @@ pub async fn improve_prompt(state: St<'_>, text: String, code: bool) -> AppResul
     Ok(out)
 }
 
+/// A suggested next message after the conversation's last reply (the composer's ghost text, which Tab takes),
+/// from the fast model. None when switched off, in an incognito chat, after a reply it wouldn't fit
+/// (`prompt_suggest::input`), at the account's usage limit, or where the account's CLI writes its own
+/// (`prompt-suggestion`, claudecode.rs).
+#[tauri::command]
+pub async fn suggest_prompt(state: St<'_>, conversation_id: String) -> AppResult<Option<String>> {
+    let st = state.inner().clone();
+    let conv = st.db.conv_get(&conversation_id)?;
+    if !st.settings.read().prompt_suggestions || conv.incognito {
+        return Ok(None);
+    }
+    // near the plan's usage limit Claude Code makes none either
+    if crate::claudecode::uses_cli(&st, &conv).await {
+        let limits = st.usage_limits.lock().clone();
+        if crate::claudecode::suggests(&st) || limits["exceeded"] == true || limits["near"] == true {
+            return Ok(None);
+        }
+    }
+    let Some(leaf) = conv.current_leaf.as_deref() else { return Ok(None) };
+    let Some(input) = crate::prompt_suggest::input(&st.db.path_to(leaf)?) else { return Ok(None) };
+    let (text, _) = quick_complete(&st, crate::prompt_suggest::PROMPT, input, crate::prompt_suggest::MAX_TOKENS).await?;
+    Ok(crate::prompt_suggest::clean(&text))
+}
+
 /// A pull request's details and diff (for `/review <number or URL>`).
 #[tauri::command]
 pub async fn pr_fetch(state: St<'_>, conversation_id: Option<String>, cwd: Option<String>, pr: String) -> AppResult<Value> {

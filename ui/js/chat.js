@@ -27,6 +27,7 @@ import { orgSupported, setPinned, setUnread, setSection, setArchived, opened } f
 import { newSection } from './sidebar.js';
 import { permissionInfo } from './mcp_tool_info.js';
 import { noteRowsHtml, showsBubble, sessionPermission, permissionAnswer } from './session_card.js';
+import { shouldAsk, suggestionsOn } from './prompt_suggest.js';
 
 let cur = null;
 
@@ -1341,6 +1342,20 @@ async function sendQueued(convId) {
   } catch (e) { errorToast(e); }
 }
 
+/** After a turn of the open conversation `id`: its suggested next message (prompt_suggest.js), from the fast
+ *  model or, where the account's CLI writes its own, from the `prompt-suggestion` event. Shown only while
+ *  nothing happened here since; it fails without a word. */
+function suggestNext(id, error) {
+  const c = cur;
+  if (!c || c.id !== id || !shouldAsk({ settings: store.settings, conv: c.conv, error, text: c.composer.getText(), queued: (queues.get(id) || []).length })) return;
+  c.composer.expectSuggestion();
+  call('suggest_prompt', { conversationId: id }).then((text) => { if (text && cur === c) c.composer.offerSuggestion(text); }, () => {});
+}
+
+on('prompt-suggestion', (ev) => { if (ev && cur && cur.id === ev.conversation_id) cur.composer.offerSuggestion(ev.text); });
+// switched off: the one showing goes at once
+onUi('settings-changed', () => { if (cur && !suggestionsOn(store.settings)) cur.composer.dismissSuggestion(); });
+
 export function onStateEvent({ conversation_id, running, error }) {
   if (running) store.running.add(conversation_id); else store.running.delete(conversation_id);
   emit('running-changed');
@@ -1357,6 +1372,7 @@ export function onStateEvent({ conversation_id, running, error }) {
     cur.permEl.innerHTML = '';
     reload().catch(() => {});
     if (error && error.kind === 'no_api_key') emit('open-settings', 'account');
+    suggestNext(conversation_id, error);
   }
 }
 
