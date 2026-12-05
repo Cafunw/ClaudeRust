@@ -2,9 +2,10 @@
 // summarized" divider.
 import { t } from './i18n.js';
 import { call, on } from './api.js';
-import { h, esc, toast, errorToast, fmtTokens, fmtUsd, modal } from './util.js';
+import { h, esc, toast, errorToast, fmtTokens, fmtUsd, modal, showMenu } from './util.js';
 import { registerCommand } from './slash.js';
 import { errorText } from './neterr.js';
+import { store } from './store.js';
 
 /** A topbar element showing context use and cost; refreshes itself. */
 export function contextMeter(conversationId, onClick) {
@@ -30,7 +31,9 @@ export async function updateMeter(el) {
   el.classList.toggle('empty', !used);
   el.querySelector('.pct').textContent = used ? `${pct}%` : '';
   el.querySelector('.cost').textContent = u.cost_usd ? fmtUsd(u.cost_usd) : '';
-  el.title = `${t('context_used')}: ${fmtTokens(used)} / ${fmtTokens(win)}${u.pending_compact ? ` · ${t('compact_pending')}` : ''}\n${t('cost')}: ${fmtUsd(u.cost_usd)}`;
+  const own = u.auto_compact_own;
+  const ac = own == null ? '' : `\n${t(own === false ? 'ac_own_off' : own === true ? 'ac_own_on' : 'ac_own_at', { n: own })}`;
+  el.title = `${t('context_used')}: ${fmtTokens(used)} / ${fmtTokens(win)}${u.pending_compact ? ` · ${t('compact_pending')}` : ''}\n${t('cost')}: ${fmtUsd(u.cost_usd)}${ac}`;
 }
 
 /** Refresh the meters of `convId` (all of them without one): a session
@@ -70,6 +73,72 @@ registerCommand({
   },
 });
 
+// /auto-compact [on|off|50–95|default]: this session's own automatic compaction, kept with it (`options.auto_compact`,
+// read by the backend's engine::own_auto_compact, which takes the same values); none follows the app's setting.
+export const AUTO_COMPACT_MIN = 50;
+export const AUTO_COMPACT_MAX = 95;
+
+/** What `/auto-compact <args>` asks for: {} (the menu), { value } (true, false, a percentage, or null for the
+ *  app's setting) or { error } (what it takes). "%70" and "70%" are 70. */
+export function parseAutoCompact(args) {
+  const a = String(args || '').trim().toLowerCase();
+  if (!a) return {};
+  if (a === 'on' || a === 'off') return { value: a === 'on' };
+  if (a === 'default' || a === 'reset') return { value: null };
+  const m = /^%(\d+)$|^(\d+)%?$/.exec(a);
+  const n = m ? Number(m[1] || m[2]) : NaN;
+  if (n >= AUTO_COMPACT_MIN && n <= AUTO_COMPACT_MAX) return { value: n };
+  return { error: t('ac_invalid', { min: AUTO_COMPACT_MIN, max: AUTO_COMPACT_MAX }) };
+}
+
+/** A stored value as the backend takes it: undefined (the app's setting) for anything it doesn't. */
+const ownOf = (v) => (typeof v === 'boolean' || (Number.isInteger(v) && v >= AUTO_COMPACT_MIN && v <= AUTO_COMPACT_MAX) ? v : undefined);
+
+/** This session's automatic compaction in a sentence: `own` its own value (undefined: none), `app` the setting's
+ *  percentage (0: off), `cli` a Claude Code session (which has its own default and threshold). */
+export function autoCompactState(own, app, cli) {
+  if (own === false) return t('ac_own_off');
+  if (own === true) return cli ? t('ac_own_on') : t('ac_own_at', { n: app || 85 });
+  if (typeof own === 'number') return cli ? `${t('ac_own_at', { n: own })} ${t('ac_cli_note')}` : t('ac_own_at', { n: own });
+  if (cli) return t('ac_app_cli');
+  return app ? t('ac_app_at', { n: app }) : t('ac_app_off');
+}
+
+registerCommand({
+  name: 'auto-compact',
+  description: () => t('cmd_auto_compact'),
+  hint: `[on|off|${AUTO_COMPACT_MIN}-${AUTO_COMPACT_MAX}|default]`,
+  run: async (args, ctx) => {
+    if (!ctx.conversationId) { toast(t('cmd_needs_session', { cmd: '/auto-compact' })); return false; }
+    const p = parseAutoCompact(args);
+    // what was typed stays, to be put right
+    if (p.error) { toast(p.error, 'error'); return false; }
+    const cli = ctx.engine === 'claude-code';
+    const app = Number(store.settings.auto_compact_pct ?? 85);
+    const set = async (value) => {
+      await call('update_conversation', { req: { id: ctx.conversationId, options: { auto_compact: value } } });
+      if (ctx.conv) ctx.conv.options = { ...(ctx.conv.options || {}), auto_compact: value };
+      refreshMeters(ctx.conversationId);
+      toast(autoCompactState(ownOf(value), app, cli));
+    };
+    if ('value' in p) {
+      try { await set(p.value); } catch (e) { errorToast(e); }
+      return undefined;
+    }
+    const own = ownOf(((ctx.conv && ctx.conv.options) || {}).auto_compact);
+    const pick = (value, label, sub) => ({ label, sub, checked: value === null ? own === undefined : own === value, onClick: () => set(value) });
+    const steps = [...new Set([70, 85, 95, ...(typeof own === 'number' ? [own] : [])])].sort((a, b) => a - b);
+    showMenu(ctx.composer ? ctx.composer.el : null, [
+      { header: autoCompactState(own, app, cli) },
+      pick(null, t('ac_menu_default'), cli ? t('ac_sub_cli') : app ? t('ac_sub_at', { n: app }) : t('ac_menu_off')),
+      pick(true, t('ac_menu_on'), cli ? t('ac_sub_cli_on') : t('ac_sub_at', { n: app || 85 })),
+      pick(false, t('ac_menu_off')),
+      ...steps.map((n) => pick(n, t('ac_pct', { n }))),
+    ], { placement: 'top-start', width: 300 });
+    return undefined;
+  },
+});
+
 /** Is `convId` the conversation on screen? (Events without one: yes.) */
 async function isOpen(convId) {
   if (!convId) return true;
@@ -91,6 +160,12 @@ on('compacted', async ({ conversation_id: id, error, error_info: info, auto }) =
 });
 on('generation-state', ({ conversation_id: id, running }) => { if (!running) refreshMeters(id); });
 
+/** /context's sentence on automatic compaction: its threshold, and whether it is this session's own (`/auto-compact`). */
+export function autoCompactNote(d) {
+  const own = d.auto_compact_own != null ? '_own' : '';
+  return d.auto_compact_pct ? t('ctx_autocompact' + own, { n: d.auto_compact_pct }) : t('ctx_no_autocompact' + own);
+}
+
 const CTX_COLORS = { system: '#8e5cc2', memory: '#2f8a8a', tools: '#4a7bd0', mcp_tools: '#5a6b8c', messages: '#c96442', tool_calls: '#b07a10', summary: '#3a9a5b' };
 
 async function openContext(ctx) {
@@ -106,7 +181,7 @@ async function openContext(ctx) {
     <div class="ctx-bar">${bar}</div>
     <table class="kv">${d.categories.map((c) => `<tr><td><i class="ctx-dot" style="background:${CTX_COLORS[c.name] || '#999'}"></i>${esc(t('ctx_' + c.name))}</td><td>${fmtTokens(c.tokens)} · ${pct(c.tokens).toFixed(1)}%</td></tr>`).join('')}
       <tr><td><i class="ctx-dot" style="background:var(--border)"></i>${esc(t('ctx_free'))}</td><td>${fmtTokens(free)} · ${pct(free).toFixed(1)}%</td></tr></table>
-    <p class="muted small">${esc(d.auto_compact_pct ? t('ctx_autocompact', { n: d.auto_compact_pct }) : t('ctx_no_autocompact'))}</p></div>`);
+    <p class="muted small ctx-autocompact">${esc(autoCompactNote(d))}</p></div>`);
   modal({ title: t('ctx_title'), body });
 }
 

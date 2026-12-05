@@ -1107,11 +1107,11 @@ async fn checkpoint_turn(st: &Arc<AppState>, conv_id: &str, parent: &str, cancel
 /// Before a turn of the built-in engine: if the context is nearly full,
 /// summarize everything before the new user message.
 async fn auto_compact<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, parent: &str, cancel: &CancellationToken) {
-    let pct = st.settings.read().auto_compact_pct;
+    let Ok(conv) = st.db.conv_get(conv_id) else { return };
+    let pct = auto_compact_pct(&conv, &st.settings.read());
     if pct == 0 {
         return;
     }
-    let Ok(conv) = st.db.conv_get(conv_id) else { return };
     if conv.model.starts_with(crate::oai::PREFIX) || crate::claudecode::uses_cli(st, &conv).await {
         return;
     }
@@ -1189,6 +1189,28 @@ pub(crate) fn conversation_instructions(opts: &Value) -> Option<String> {
 pub(crate) fn turn_budget(conv: &Conversation, settings: &Settings) -> f64 {
     let b = conv.options["budget_usd"].as_f64().unwrap_or(settings.turn_budget_usd);
     if b.is_finite() && b > 0.0 { b } else { 0.0 }
+}
+
+/// The thresholds `/auto-compact` takes (percent of the context window): lower compacts every few turns,
+/// higher leaves too little room for the next reply.
+pub(crate) const AUTO_COMPACT_PCT: std::ops::RangeInclusive<u64> = 50..=95;
+
+/// The conversation's own automatic compaction (`/auto-compact`): `false` (off), `true` (on) or a threshold in
+/// `AUTO_COMPACT_PCT`; None (the app's setting) for anything else.
+pub(crate) fn own_auto_compact(options: &Value) -> Option<&Value> {
+    let v = &options["auto_compact"];
+    (v.is_boolean() || v.as_u64().is_some_and(|n| AUTO_COMPACT_PCT.contains(&n))).then_some(v)
+}
+
+/// When the built-in engine compacts this conversation (percent of the context window; 0 = never): at its own
+/// threshold, or the setting's; "on" over a setting that is off uses the setting's default.
+pub(crate) fn auto_compact_pct(conv: &Conversation, settings: &Settings) -> u32 {
+    match own_auto_compact(&conv.options) {
+        Some(Value::Bool(false)) => 0,
+        Some(Value::Bool(true)) if settings.auto_compact_pct == 0 => Settings::default().auto_compact_pct,
+        Some(Value::Number(n)) => n.as_u64().unwrap_or_default() as u32,
+        _ => settings.auto_compact_pct,
+    }
 }
 
 /// The turn after `parent`; with `resume`, its reply that was cut off goes on
@@ -2712,6 +2734,28 @@ mod tests {
         assert_eq!(turn_budget(&c, &s), 0.0);
         c.options = json!({"budget_usd": null});
         assert_eq!(turn_budget(&c, &s), 2.0);
+    }
+
+    #[test]
+    fn auto_compact_prefers_the_conversation_within_bounds() {
+        let mut s = Settings::default();
+        let pct = |own: Value, s: &Settings| auto_compact_pct(&Conversation { options: json!({"auto_compact": own}), ..Default::default() }, s);
+        assert_eq!(pct(json!(null), &s), 85);
+        assert_eq!(pct(json!(70), &s), 70);
+        assert_eq!(pct(json!(false), &s), 0);
+        assert_eq!(pct(json!(true), &s), 85);
+        // out of bounds or not a whole number: the setting's
+        for bad in [json!(49), json!(96), json!(0), json!(70.5), json!("70"), json!(-70)] {
+            assert_eq!(pct(bad.clone(), &s), 85, "{bad}");
+            assert!(own_auto_compact(&json!({"auto_compact": bad})).is_none());
+        }
+        assert_eq!((pct(json!(50), &s), pct(json!(95), &s)), (50, 95));
+        s.auto_compact_pct = 0;
+        assert_eq!(pct(json!(null), &s), 0);
+        assert_eq!(pct(json!(true), &s), 85, "on over a setting that is off: the default threshold");
+        assert_eq!(pct(json!(60), &s), 60);
+        s.auto_compact_pct = 95;
+        assert_eq!(pct(json!(true), &s), 95);
     }
 
     #[test]

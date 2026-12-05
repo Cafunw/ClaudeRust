@@ -705,7 +705,8 @@ mod tests {
     fn a_start_is_clamped_to_the_caller_and_bounded_by_depth_and_the_family() {
         let s = state();
         let st = &s.st;
-        let p = code(st, None, json!({"engine": "builtin", "permission_mode": "acceptEdits", "effort": "high", "thinking": true}));
+        // (its own automatic compaction, `/auto-compact`, isn't passed on: a started session has the app's)
+        let p = code(st, None, json!({"engine": "builtin", "permission_mode": "acceptEdits", "effort": "high", "thinking": true, "auto_compact": 70}));
         st.db.conv_set_title(&p.id, "Lead").unwrap();
         let input = json!({"title": "  Fix the tests  ", "brief": " make them pass ", "permission_mode": "bypassPermissions", "effort": "max", "worktree": true});
         let got = prepare_start(st, &p.id, &input).unwrap();
