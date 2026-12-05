@@ -110,4 +110,5 @@ async function openContext(ctx) {
   modal({ title: t('ctx_title'), body });
 }
 
-registerCommand({ name: 'context', description: () => t('cmd_context'), engines: ['builtin'], run: (_a, ctx) => openContext(ctx) });
+// a code session on the account: the CLI's own /context, its breakdown of what it sends (as Claude Desktop prints it)
+registerCommand({ name: 'context', description: () => t('cmd_context'), run: (a, ctx) => (ctx.engine === 'claude-code' && ctx.kind === 'code' ? `/context ${a}`.trim() : openContext(ctx)) });

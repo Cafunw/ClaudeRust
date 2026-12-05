@@ -7,6 +7,8 @@
 //                                          (Improve my message) "Rewritten: <draft>", or with "cut" in it the last
 //                                          piece of an answer the CLI resumed after a cut (num_turns 2)
 //   -p --input-format stream-json      -> a turn per message of the person's, as long as its input is open:
+//       "/<command> ..."               -> the command run by the CLI itself, as the real one runs /context or /goal:
+//                                         a reply of its own ("Ran /<command> ... in the CLI."), no model call
 //       "... artifact ..."             -> an HTML artifact
 //       "... echo ..."                 -> calls the e2e MCP server's echo tool, after asking permission
 //       "... start a session ..."      -> calls the app's start_session (sessions.rs), after asking permission unless
@@ -21,8 +23,8 @@
 //       anything else                  -> "Account answer to <text>. ..." in pieces
 //     with fast mode asked for (fastMode in the flag settings), each turn's init says it is off, as on an
 //     account without it, unless the message says "fast works"
-//     a message with shouldQuery false (an earlier conversation) is taken in, unanswered, and a
-//     generate_session_title request gets "E2E account chat"
+//     a message with shouldQuery false (an earlier conversation) is taken in, unanswered, a
+//     generate_session_title request gets "E2E account chat", and initialize gets COMMANDS
 // Each start, with its arguments, what it read and its exit, is logged to log.jsonl beside it, with its pid.
 const fs = require('fs');
 const path = require('path');
@@ -70,6 +72,14 @@ const FAILURES = [
   [/\bhit the usage limit\b/i, 'You’ve hit your limit · resets 5pm (Europe/Istanbul)', 429],
 ];
 
+// initialize's commands, as the installed CLI (2.1.326) lists them, shortened, and one it doesn't have yet
+const COMMANDS = [
+  { name: 'goal', description: 'Set a goal — keep working until the condition is met', argumentHint: '', builtin: true },
+  { name: 'clear', description: 'Start a new session with empty context; previous session stays on disk (resumable with /resume)', argumentHint: '[name]', aliases: ['reset', 'new'], builtin: true },
+  { name: 'color', description: 'Set the prompt bar color for this session', argumentHint: '[red|blue|green|yellow|purple|orange|pink|cyan|default]', builtin: true },
+  { name: 'e2e-future', description: 'A command a newer CLI adds', argumentHint: '<what>', builtin: true },
+];
+
 function turns() {
   const sid = `e2e-${process.pid}`;
   const waiting = new Map();
@@ -99,6 +109,13 @@ function turns() {
     // fast mode asked for (the flag settings' fastMode): off as on an account without it, unless the message says "fast works"
     const fast = fastAsked() ? { fast_mode_state: /\bfast works\b/i.test(text) ? 'on' : 'off', fast_mode_disabled_reason: 'e2e_no_fast' } : {};
     write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [], ...fast });
+    if (!notes && text.startsWith('/')) {
+      // as the real CLI runs a command of its own: a synthetic reply, then a result with no model turn
+      const said = `Ran ${text} in the CLI.`;
+      write({ type: 'assistant', message: { id: `msg_${process.pid}_${++m}`, type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: said }], usage: { input_tokens: 0, output_tokens: 0 } }, parent_tool_use_id: null, session_id: sid, uuid: `cmd-${m}` });
+      write({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 0, result: said, session_id: sid, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+      return;
+    }
     const failure = !notes && FAILURES.find(([asks]) => asks.test(text));
     if (failure) {
       // as the real CLI: a synthetic reply that says the failure, then a result that is an error
@@ -165,7 +182,7 @@ function turns() {
       waiting.delete(v.response?.request_id);
       if (resolve) resolve(v.response);
     } else if (v.type === 'control_request') {
-      const response = v.request?.subtype === 'get_settings' ? { applied: {} } : v.request?.subtype === 'generate_session_title' ? { title: 'E2E account chat' } : {};
+      const response = { get_settings: { applied: {} }, generate_session_title: { title: 'E2E account chat' }, initialize: { commands: COMMANDS } }[v.request?.subtype] || {};
       write({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id, response } });
     } else if (v.type === 'user' && v.shouldQuery === false) {
       // a message of an earlier conversation, taken in without an answer

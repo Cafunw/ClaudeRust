@@ -178,7 +178,8 @@ async function actionItems(ctx) {
   if (ctx) {
     for (const c of await allCommands(ctx)) {
       a.push({ title: `/${c.name}${c.description ? ' — ' + c.description : ''}`, icon: c.kind === 'custom' ? 'fileText' : 'zap', meta: t('pal_command'), run: async () => {
-        if (c.hint) { ctx.composer.setText(`/${c.name} `); ctx.composer.focus(); return; }
+        // (one of the CLI's goes to it as typed, from the box)
+        if (c.hint || c.kind === 'cli') { ctx.composer.setText(`/${c.name} `); ctx.composer.focus(); return; }
         const r = await runSlash(`/${c.name}`, ctx);
         if (r && r.prompt) { ctx.composer.setText(r.prompt); ctx.composer.send(); }
       } });

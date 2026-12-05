@@ -80,8 +80,8 @@ pub async fn cli_info(override_path: &str) -> Value {
 
 /// Asks a CLI started like a turn's (with nothing to answer) what it applies for `model` here: the effort
 /// it runs at when none was chosen, whether Ultracode can be switched on (a model with xhigh and
-/// dynamic workflows turned on), and whether settings turn it on for every session. An empty object
-/// when it can't say.
+/// dynamic workflows turned on), whether settings turn it on for every session, and the commands it offers a
+/// session here (the `/` menu shows those the app doesn't know). An empty object when it can't say.
 pub async fn session_info(override_path: &str, model: &str, cwd: &std::path::Path) -> Value {
     crate::shellenv::ready().await;
     let Some(cli) = find_cli(override_path) else { return json!({}) };
@@ -97,27 +97,46 @@ pub async fn session_info(override_path: &str, model: &str, cwd: &std::path::Pat
     let Ok(mut child) = cmd.spawn() else { return json!({}) };
     let mut stdin = child.stdin.take();
     let Some(stdout) = child.stdout.take() else { return json!({}) };
-    let rid = new_id();
+    let (rid, init) = (new_id(), new_id());
+    write_line(&mut stdin, &json!({"type": "control_request", "request_id": init, "request": {"subtype": "initialize"}})).await;
     write_line(&mut stdin, &json!({"type": "control_request", "request_id": rid, "request": {"subtype": "get_settings"}})).await;
     let mut lines = BufReader::new(stdout).lines();
-    let applied = tokio::time::timeout(Duration::from_secs(15), async {
+    let (mut applied, mut commands) = (None, None);
+    let _ = tokio::time::timeout(Duration::from_secs(15), async {
         while let Ok(Some(l)) = lines.next_line().await {
             let Ok(ev) = serde_json::from_str::<Value>(&l) else { continue };
-            // only `applied`: the rest of get_settings carries the settings' env values
-            if ev["type"] == "control_response" && ev["response"]["request_id"].as_str() == Some(rid.as_str()) {
-                return Some(ev["response"]["response"]["applied"].clone());
+            let r = &ev["response"];
+            if ev["type"] != "control_response" {
+                continue;
+            }
+            if r["request_id"].as_str() == Some(rid.as_str()) {
+                // only `applied`: the rest of get_settings carries the settings' env values
+                applied = Some(r["response"]["applied"].clone());
+            } else if r["request_id"].as_str() == Some(init.as_str()) {
+                commands = Some(r["response"]["commands"].clone());
+            }
+            if applied.is_some() && commands.is_some() {
+                break;
             }
         }
-        None
     })
-    .await
-    .ok()
-    .flatten();
+    .await;
     stop_cli(child, stdin, false).await;
-    match applied {
+    info_of(applied.as_ref(), commands.as_ref())
+}
+
+/// `session_info`'s answer from the CLI's: get_settings' `applied`, and of initialize's `commands` each one's name,
+/// description, argument hint and aliases.
+fn info_of(applied: Option<&Value>, commands: Option<&Value>) -> Value {
+    let mut info = match applied {
         Some(a) => json!({"effort": a["effort"], "ultracode_available": a["ultracodeAvailable"], "ultracode": a["ultracodeRequested"]}),
         None => json!({}),
+    };
+    if let Some(list) = commands.and_then(Value::as_array) {
+        let keep = |c: &Value| json!({"name": c["name"], "description": c["description"], "argument_hint": c["argumentHint"], "aliases": c["aliases"]});
+        info["commands"] = list.iter().filter(|c| c["name"].is_string()).map(keep).collect();
     }
+    info
 }
 
 /// Open a terminal running `claude` so the user can sign in with /login.
@@ -3618,6 +3637,32 @@ mod tests {
         assert_eq!(fast_mode_event("c1", &json!({"subtype": "init", "fast_mode_state": "cooldown"})), None);
         // an older CLI that doesn't say
         assert_eq!(fast_mode_event("c1", &json!({"subtype": "init"})), None);
+    }
+
+    #[test]
+    fn session_info_keeps_the_settings_it_applies_and_its_commands() {
+        // as the installed CLI (2.1.326) answers get_settings and initialize
+        let applied = json!({"effort": "high", "ultracodeAvailable": true, "ultracodeRequested": false, "env": {"SECRET": "x"}});
+        let commands = json!([
+            {"name": "goal", "description": "Set a goal — keep working until the condition is met", "argumentHint": "", "builtin": true},
+            {"name": "clear", "description": "Start a new session with empty context", "argumentHint": "[name]", "aliases": ["reset", "new"], "builtin": true},
+            {"description": "no name"},
+        ]);
+        let info = info_of(Some(&applied), Some(&commands));
+        assert_eq!(info["effort"], "high");
+        assert_eq!(info["ultracode_available"], true);
+        assert!(info.get("env").is_none() && !info.to_string().contains("SECRET"), "nothing else of the settings");
+        assert_eq!(
+            info["commands"],
+            json!([
+                {"name": "goal", "description": "Set a goal — keep working until the condition is met", "argument_hint": "", "aliases": null},
+                {"name": "clear", "description": "Start a new session with empty context", "argument_hint": "[name]", "aliases": ["reset", "new"]},
+            ])
+        );
+        // either answer alone, or neither (a CLI that couldn't start or say)
+        assert!(info_of(None, Some(&commands))["commands"].is_array());
+        assert_eq!(info_of(Some(&applied), Some(&Value::Null)).get("commands"), None, "an initialize that failed");
+        assert_eq!(info_of(None, None), json!({}));
     }
 
     /// Deleting a chat gives up the CLI sessions only it referred to, on every branch: a fork resuming one

@@ -67,6 +67,8 @@ registerCommand({ name: 'workflows', description: () => t('cmd_workflows'), kind
 registerCommand({
   name: 'clear',
   description: () => t('cmd_clear'),
+  // the CLI's own names for it (passed on, they'd reset its session under this one)
+  aliases: ['reset', 'new'],
   kinds: ['code'],
   run: async (_a, ctx) => {
     if (!ctx.conversationId || !ctx.cwd) return;
