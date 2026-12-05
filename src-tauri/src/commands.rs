@@ -819,7 +819,35 @@ pub async fn update_conversation(app: AppHandle, state: St<'_>, req: ConvUpdate)
 
 #[tauri::command]
 pub async fn delete_conversation(app: AppHandle, state: St<'_>, id: String) -> AppResult<()> {
-    let st = state.inner().clone();
+    delete_one(&app, state.inner(), id).await
+}
+
+/// Deletes each of `ids` as `delete_conversation` does, going on past one that fails:
+/// `{deleted: [id], failed: [{id, error}]}`. Sessions a deleted one started stay, as sessions of their own.
+#[tauri::command]
+pub async fn delete_conversations(app: AppHandle, state: St<'_>, ids: Vec<String>) -> AppResult<Value> {
+    Ok(delete_many(&app, state.inner(), ids).await)
+}
+
+pub async fn delete_many<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, ids: Vec<String>) -> Value {
+    let (mut deleted, mut failed) = (vec![], vec![]);
+    for id in ids {
+        // the single delete takes a missing id quietly; a list says which ones were not there
+        let r = match st.db.conv_get(&id) {
+            Ok(_) => delete_one(app, st, id.clone()).await,
+            Err(_) => Err(AppError::coded("conversation_not_found", Value::Null, "Conversation not found. It may already have been deleted.")),
+        };
+        match r {
+            Ok(()) => deleted.push(id),
+            Err(e) => failed.push(json!({"id": id, "error": e})),
+        }
+    }
+    json!({"deleted": deleted, "failed": failed})
+}
+
+/// What deleting a conversation does: its turn stopped, its rows, processes and files gone.
+async fn delete_one<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, id: String) -> AppResult<()> {
+    let (app, st) = (app.clone(), st.clone());
     engine::stop(&st, &id);
     crate::claudecode::end_warm(&st, &id);
     let conv = st.db.conv_get(&id).ok();

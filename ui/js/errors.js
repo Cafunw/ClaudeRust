@@ -36,6 +36,7 @@ export const ERROR_TEXT = {
   timed_out: ['That took too long.', 'Bu çok uzun sürdü.'],
   // conversations
   message_not_found: ['Message not found in this conversation.', 'Mesaj bu sohbette bulunamadı.'],
+  conversation_not_found: ['Conversation not found. It may already have been deleted.', 'Sohbet bulunamadı. Daha önce silinmiş olabilir.'],
   message_empty: ['Message is empty.', 'Mesaj boş.'],
   attachment_gone: ['An attachment is no longer available. Remove it and attach it again.', 'Bir ek artık kullanılamıyor. Kaldırıp yeniden ekleyin.'],
   regenerate_not_user: ['Can only regenerate from a user message.', 'Yalnızca bir kullanıcı mesajından yeniden oluşturulabilir.'],

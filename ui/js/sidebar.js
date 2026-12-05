@@ -12,9 +12,19 @@ import { usageMeter, refreshLimits } from './usage_limits.js';
 import { stateOf, stateLabel } from './session_card.js';
 import { groupConversations, nestChildren, rowSub, dropTarget, draggable, loadSections, orgSupported, setSection, createSection, renameSection, deleteSection, listArchived, setArchived } from './sidebar_org.js';
 import { incognitoSupported, newIncognitoChat } from './home.js';
+import { selection } from './bulk_select.js';
 import * as keymap from './keymap.js';
 
 const RECENT_LIMIT = 30;
+
+// selecting many of the mode's conversations (bulk_select.js), with its bar above the list
+const picker = selection({
+  rows: () => [...document.querySelectorAll('#sidebar .sidebar-scroll .chat-link[data-id]')],
+  placeBar: (bar) => $('#sidebar .sidebar-scroll')?.before(bar),
+  get kind() { return store.appMode === 'code' ? 'code' : 'chat'; },
+  convs: () => store.conversations || [],
+  redraw: () => refreshSidebar({ sections: false }),
+});
 
 // Chat and Code are separate modes, as in Claude Desktop: each has its own
 // navigation and its own list of conversations.
@@ -40,6 +50,7 @@ function modeForRoute(r) {
 export function setMode(mode) {
   if (mode !== 'chat' && mode !== 'code') return;
   if (store.appMode === mode) return;
+  picker.exit(false);
   store.appMode = mode;
   saveLocal({ appMode: mode });
   renderNav();
@@ -80,6 +91,8 @@ function dayGroup(ms) {
 
 export function mountSidebar() {
   const el = $('#sidebar');
+  // (drawn again on a language change: the bar's words with it)
+  picker.exit(false);
   store.appMode = store.appMode || savedMode();
   el.innerHTML = `
     <div class="sidebar-top">
@@ -272,12 +285,14 @@ function chatLink(c, depth = 0, parent = null, tree = {}) {
     ${waiting ? `<span class="dot wait" title="${esc(t('sess_waiting'))}"></span>` : running ? `<span class="dot" title="${esc(t('sess_running'))}"></span>` : unread ? `<span class="dot unread" title="${esc(t('org_unread'))}"></span><span class="sr-only">${esc(t('org_unread'))}</span>` : ''}
     <span class="icon-btn sm more" aria-hidden="true">${icon('more', 16)}</span></button>`);
   // the menu: the ⋯ on hover, a right click, or the keyboard's menu key / Shift+F10
-  const menu = (anchor) => conversationMenu(anchor, c, { onChange: () => refreshSidebar() });
+  const menu = (anchor) => conversationMenu(anchor, c, { onChange: () => refreshSidebar(), onSelect: () => picker.enter(c.id) });
   a.addEventListener('click', (e) => {
+    // Ctrl or Shift: selecting many; in that mode a click checks the row
+    if (picker.click(e, c.id)) return;
     if (e.target.closest('.more')) { e.stopPropagation(); menu(e.target.closest('.more')); return; }
     emit('navigate', { name: 'chat', params: { id: c.id } });
   });
-  a.addEventListener('contextmenu', (e) => { e.preventDefault(); menu(a); });
+  a.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!picker.on) menu(a); });
   if (orgSupported()) draggable(a, (zone) => {
     const to = dropTarget(c.section_id, zone);
     if (to !== undefined) setSection(c.id, to).then(refreshSidebar, errorToast);
@@ -300,7 +315,7 @@ function renderLists() {
   const shown = [...pinned, ...g.sections.flatMap((s) => s.items), ...starred, ...recents];
   const waiting = new Set([...store.permissions.values()].map((p) => p.conversation_id));
   const sig = snapshot([code, [...hiddenGroups].join(), currentLanguage(), orgSupported(), sections, shown, shown.map((c) => store.running.has(c.id)), shown.map((c) => waiting.has(c.id)), g.recents.length > RECENT_LIMIT]);
-  if (sameSnapshot(box.__sig, sig)) { box.__sig = sig; highlight(); return; }
+  if (sameSnapshot(box.__sig, sig)) { box.__sig = sig; picker.decorate(); highlight(); return; }
   box.__sig = sig;
   box.innerHTML = '';
   // a session Claude started is drawn under its parent when that one is shown, not in its own group
@@ -355,6 +370,7 @@ function renderLists() {
     row.querySelector('[data-a=archived]').onclick = () => showArchived(code ? 'code' : 'chat');
     box.appendChild(row);
   }
+  picker.decorate();
   highlight();
 }
 
@@ -366,6 +382,7 @@ function drawSection(box, s, items, link) {
   head.querySelector('.sec-toggle').onclick = () => { if (hidden) hiddenGroups.delete(k); else hiddenGroups.add(k); saveLocal({ hiddenSections: [...hiddenGroups].filter((x) => x.startsWith('section:')) }); renderAgain(); };
   const more = head.querySelector('.sec-more');
   more.onclick = () => showMenu(more, [
+    { label: t('select'), icon: 'check', onClick: () => { picker.enter(); $('#sidebar .select-bar [data-a=all]')?.focus(); } },
     { label: t('rename'), icon: 'edit', onClick: async () => {
       const v = await promptDialog(t('org_rename_section'), s.name);
       if (v === null || !v.trim()) return;
@@ -406,12 +423,27 @@ async function showArchived(kind) {
   let list;
   try { list = await listArchived(kind); } catch (e) { errorToast(e); return; }
   const body = h('<div class="archived-list"></div>');
-  const m = modal({ title: t('org_archived'), body });
+  const head = h(`<div class="archived-head"><button class="btn sm" data-a="select">${esc(t('select'))}</button></div>`);
+  const wrap = h('<div></div>');
+  wrap.append(head, body);
+  // (closed in the mode: its Escape listener goes with it)
+  const m = modal({ title: t('org_archived'), body: wrap, onClose: () => sel.exit(false) });
+  // selecting many to delete them (bulk_select.js); the bar takes the Select button's place
+  const sel = selection({
+    rows: () => [...body.querySelectorAll('.archived-open[data-id]')],
+    placeBar: (bar) => body.before(bar),
+    kind,
+    convs: () => list,
+    redraw: async () => { list = await listArchived(kind).catch(() => list); draw(); },
+    scope: body,
+    toggled: (on) => head.classList.toggle('hidden', on),
+  });
+  head.querySelector('[data-a=select]').onclick = () => { sel.enter(); body.querySelector('.archived-open')?.focus(); };
   const draw = () => {
     body.innerHTML = list.length ? '' : `<p class="muted small">${esc(t('org_archived_none'))}</p>`;
     for (const c of list) {
-      const row = h(`<div class="archived-row"><button class="archived-open ellipsis">${esc(convTitle(c))}<span class="muted small"> · ${esc(relTime(c.archived_at || c.updated_at))}</span></button><button class="btn sm">${esc(t('org_unarchive'))}</button></div>`);
-      row.querySelector('.archived-open').onclick = () => { m.close(); emit('navigate', { name: 'chat', params: { id: c.id } }); };
+      const row = h(`<div class="archived-row"><button class="archived-open ellipsis" data-id="${esc(c.id)}">${esc(convTitle(c))}<span class="muted small"> · ${esc(relTime(c.archived_at || c.updated_at))}</span></button><button class="btn sm">${esc(t('org_unarchive'))}</button></div>`);
+      row.querySelector('.archived-open').onclick = (e) => { if (sel.click(e, c.id)) return; m.close(); emit('navigate', { name: 'chat', params: { id: c.id } }); };
       row.querySelector('.btn').onclick = async () => {
         try { await setArchived(c.id, false); } catch (e) { errorToast(e); return; }
         list = list.filter((x) => x !== c);
@@ -420,6 +452,7 @@ async function showArchived(kind) {
       };
       body.appendChild(row);
     }
+    sel.decorate();
   };
   draw();
 }

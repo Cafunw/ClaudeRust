@@ -519,6 +519,7 @@ pub fn run() {
             commands::stop_generation,
             commands::update_conversation,
             commands::delete_conversation,
+            commands::delete_conversations,
             commands::message_feedback,
             commands::export_conversation,
             commands::search,

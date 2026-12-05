@@ -1,14 +1,14 @@
 // Code page: start coding sessions in a local folder and list past ones.
 import { openRoutines } from './routines.js';
-import * as workspace from './workspace.js';
 import { icon, spark } from './icons.js';
 import { t } from './i18n.js';
 import { call } from './api.js';
 import { store, emit, on, saveLocal, loadLocal, newChatModel, newChatEffort } from './store.js';
-import { $, esc, h, relTime, errorToast, toast, confirmDialog, searchToggle, showMenu, promptDialog, convTitle, snippetHtml, hasWords } from './util.js';
+import { $, esc, h, relTime, errorToast, toast, searchToggle, showMenu, promptDialog, convTitle, snippetHtml, hasWords } from './util.js';
 import { createComposer } from './composer.js';
 import { startConversation } from './home.js';
 import { conversationMenu } from './chat.js';
+import { selection } from './bulk_select.js';
 
 // a newer render (a double press, or leaving the page) supersedes this one
 let renderSeq = 0;
@@ -127,12 +127,13 @@ export async function renderCode(view, params = {}) {
 /** All coding sessions: grouped by folder when there are many, with a filter and live status. */
 export async function renderSessions(view) {
   const route = store.route;
-  const sessions = await call('list_conversations', { kind: 'code' }).catch(() => []);
+  let sessions = await call('list_conversations', { kind: 'code' }).catch(() => []);
   if (store.route !== route || route.name !== 'sessions') return;
   view.innerHTML = `<div class="page"><div class="page-inner">
     <div class="page-head wrap"><h1>${t('sessions')}</h1><div class="grow"></div>
       <button class="btn sess-sec" data-act="routines" title="${esc(t('rt_title'))}" aria-label="${esc(t('rt_title'))}">${icon('clock', 14)}<span class="lbl"> ${esc(t('rt_title'))}</span></button>
       <button class="btn sess-sec" data-act="import" title="${esc(t('imp_cc_btn'))}" aria-label="${esc(t('imp_cc_btn'))}">${icon('download', 14)}<span class="lbl"> ${esc(t('imp_cc_btn'))}</span></button>
+      <button class="btn" data-act="select">${esc(t('select'))}</button>
       <button class="btn primary" data-act="new">${icon('plus', 16)} ${t('new_session')}</button></div>
     <div class="sessions"></div></div></div>`;
   $('[data-act=import]', view).onclick = () => emit('open-settings', 'import');
@@ -140,14 +141,23 @@ export async function renderSessions(view) {
   $('[data-act=new]', view).onclick = () => emit('navigate', { name: 'code' });
   const list = $('.sessions', view);
   const statusOf = (id) => ([...store.permissions.values()].some((p) => p.conversation_id === id) ? 'waiting' : store.running.has(id) ? 'running' : '');
-  if (!sessions.length) list.innerHTML = `<div class="muted small" style="padding:10px 2px">${t('no_sessions')}</div>`;
   // with many sessions: a filter, and sessions grouped by folder
   const filter = h(`<div class="search-box sess-filter ${sessions.length > 6 ? '' : 'hidden'}">${icon('search', 15)}<input class="input" placeholder="${esc(t('sess_filter'))}" aria-label="${esc(t('sess_filter'))}"></div>`);
   list.before(filter);
+  // selecting many to delete them (bulk_select.js): its bar above the list, in place of the Select button
+  const sel = selection({
+    rows: () => [...list.querySelectorAll('.list-item[data-id]')],
+    placeBar: (bar) => filter.after(bar),
+    kind: 'code',
+    convs: () => sessions,
+    redraw: async () => { sessions = await call('list_conversations', { kind: 'code' }).catch(() => sessions); drawSessions(filter.querySelector('input').value); },
+    toggled: (on) => $('[data-act=select]', view).classList.toggle('hidden', on),
+  });
+  $('[data-act=select]', view).onclick = () => { sel.enter(); list.querySelector('.list-item[data-id]')?.focus(); };
   const drawSessions = (q) => {
     list.innerHTML = '';
     const shown = sessions.filter((s) => hasWords(`${s.title || ''} ${s.cwd || ''}`, q));
-    if (sessions.length && !shown.length) { list.innerHTML = `<div class="muted small" style="padding:10px 2px">${esc(t('no_results'))}</div>`; return; }
+    if (!shown.length) { list.innerHTML = `<div class="muted small" style="padding:10px 2px">${esc(t(sessions.length ? 'no_results' : 'no_sessions'))}</div>`; sel.decorate(); return; }
     const groups = new Map();
     for (const s of shown) {
       const k = s.cwd || '';
@@ -161,18 +171,20 @@ export async function renderSessions(view) {
         const status = statusOf(s.id);
         // the folder's name (the whole path in the tooltip): a long path no longer runs over the row
         const row = h(`<button class="list-item" data-id="${esc(s.id)}" title="${esc(s.cwd || '')}">${icon('terminal', 16)}<div class="grow" style="min-width:0"><div class="t ellipsis">${esc(s.title || t('untitled'))}</div><div class="d mono ellipsis">${grouped || !s.cwd ? '' : `${esc(s.cwd.split(/[\\/]/).filter(Boolean).pop() || s.cwd)} · `}${relTime(s.updated_at)}${s.engine === 'claude-code' ? ' · Claude Code' : ''}</div></div><span class="sess-status ${status}">${status ? esc(t('sess_' + status)) : ''}</span><span class="icon-btn sm more">${icon('more', 16)}</span></button>`);
-        const menu = () => conversationMenu(row.querySelector('.more'), s, { onChange: () => renderSessions(view), onDelete: () => renderSessions(view) });
+        const menu = () => conversationMenu(row.querySelector('.more'), s, { onChange: () => renderSessions(view), onDelete: () => renderSessions(view), onSelect: () => sel.enter(s.id) });
         row.addEventListener('click', (e) => {
+          if (sel.click(e, s.id)) return;
           if (e.target.closest('.more')) { e.stopPropagation(); menu(); return; }
           emit('navigate', { name: 'chat', params: { id: s.id } });
         });
         // right-click, the Menu key or Shift+F10: the row's menu (its ⋯ is no Tab stop of its own)
-        row.addEventListener('contextmenu', (e) => { e.preventDefault(); menu(); });
+        row.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!sel.on) menu(); });
         list.appendChild(row);
       }
     }
+    sel.decorate();
   };
-  if (sessions.length) drawSessions('');
+  drawSessions('');
   filter.querySelector('input').addEventListener('input', (e) => drawSessions(e.target.value));
   // keep the status chips current while this page is shown
   const refreshStatus = () => {
@@ -195,36 +207,26 @@ export async function renderSessions(view) {
 
 export async function renderChats(view) {
   view.innerHTML = `<div class="page"><div class="page-inner">
-    <div class="page-head wrap"><h1>${t('all_chats')}</h1><div class="grow"></div><button class="btn" data-act="select">${t('select')}</button><button class="btn danger hidden" data-act="delsel">${icon('trash', 15)} ${t('delete_selected')}</button><button class="btn primary" data-act="new">${icon('plus', 16)} ${t('new_chat')}</button></div>
+    <div class="page-head wrap"><h1>${t('all_chats')}</h1><div class="grow"></div><button class="btn" data-act="select">${esc(t('select'))}</button><button class="btn primary" data-act="new">${icon('plus', 16)} ${t('new_chat')}</button></div>
     <div class="search-box">${icon('search', 16)}<input class="input" placeholder="${t('search_chats')}" aria-label="${esc(t('search_chats'))}"></div>
     <div class="list"></div></div></div>`;
   $('[data-act=new]', view).onclick = () => emit('navigate', { name: 'new' });
   searchToggle(view);
   const list = $('.list', view);
   // Chat mode's history: code sessions live in Code mode
-  const all = (await call('list_conversations', {}).catch(() => [])).filter((c) => c.kind !== 'code');
-  let selecting = false;
-  const selected = new Set();
-  const delBtn = $('[data-act=delsel]', view);
-  const updateDel = () => { delBtn.classList.toggle('hidden', !selecting || !selected.size); delBtn.lastChild.textContent = ` ${t('delete_selected')} (${selected.size})`; };
-  $('[data-act=select]', view).onclick = (e) => {
-    selecting = !selecting;
-    selected.clear();
-    e.currentTarget.textContent = selecting ? t('cancel') : t('select');
-    list.classList.toggle('selecting', selecting);
-    list.querySelectorAll('input[type=checkbox]').forEach((c) => { c.checked = false; c.classList.toggle('hidden', !selecting); });
-    updateDel();
-  };
-  delBtn.onclick = async () => {
-    if (!selected.size || !(await confirmDialog(t('confirm_delete_chat')))) return;
-    for (const id of selected) {
-      try { await call('delete_conversation', { id }); } catch (e) { errorToast(e); continue; }
-      workspace.disposeConversation(id);
-      store.drafts.delete(id);
-    }
-    emit('conversations-changed');
-    renderChats(view);
-  };
+  const load = async () => (await call('list_conversations', {}).catch(() => [])).filter((c) => c.kind !== 'code');
+  let all = await load();
+  const search = $('.search-box input', view);
+  // selecting many to delete them (bulk_select.js): its bar above the list, in place of the Select button
+  const sel = selection({
+    rows: () => [...list.querySelectorAll('.list-item[data-id]')],
+    placeBar: (bar) => list.before(bar),
+    kind: 'chat',
+    convs: () => all,
+    redraw: async () => { all = await load(); await draw(search.value); },
+    toggled: (on) => $('[data-act=select]', view).classList.toggle('hidden', on),
+  });
+  $('[data-act=select]', view).onclick = () => { sel.enter(); list.querySelector('.list-item[data-id]')?.focus(); };
   const draw = async (q) => {
     let items = all;
     if (q.trim()) {
@@ -236,26 +238,21 @@ export async function renderChats(view) {
     list.innerHTML = items.length ? '' : `<div class="empty-state"><div class="big">${q ? t('no_results') : t('no_chats')}</div></div>`;
     for (const c of items) {
       const snip = c.snippet ? `<div class="d">${snippetHtml(c.snippet)}</div>` : '';
-      const row = h(`<button class="list-item"><input type="checkbox" class="${selecting ? '' : 'hidden'}" ${selected.has(c.id) ? 'checked' : ''}><div class="grow"><div class="t ellipsis">${esc(convTitle(c))}</div>${snip}</div><span class="when">${relTime(c.updated_at)}</span><span class="icon-btn sm more">${icon('more', 16)}</span></button>`);
+      const row = h(`<button class="list-item" data-id="${esc(c.id)}"><div class="grow"><div class="t ellipsis">${esc(convTitle(c))}</div>${snip}</div><span class="when">${relTime(c.updated_at)}</span><span class="icon-btn sm more">${icon('more', 16)}</span></button>`);
+      const menu = () => conversationMenu(row.querySelector('.more'), c, { onChange: () => renderChats(view), onDelete: () => renderChats(view), onSelect: () => sel.enter(c.id) });
       row.addEventListener('click', (e) => {
-        if (selecting) {
-          e.preventDefault();
-          const cb = row.querySelector('input');
-          if (e.target !== cb) cb.checked = !cb.checked;
-          if (cb.checked) selected.add(c.id); else selected.delete(c.id);
-          updateDel();
-          return;
-        }
-        if (e.target.closest('.more')) { e.stopPropagation(); conversationMenu(e.target.closest('.more'), c, { onChange: () => renderChats(view), onDelete: () => renderChats(view) }); return; }
+        if (sel.click(e, c.id)) return;
+        if (e.target.closest('.more')) { e.stopPropagation(); menu(); return; }
         emit('navigate', { name: 'chat', params: { id: c.id } });
       });
       // right-click, the Menu key or Shift+F10: the row's menu
-      row.addEventListener('contextmenu', (e) => { if (selecting) return; e.preventDefault(); conversationMenu(row.querySelector('.more'), c, { onChange: () => renderChats(view), onDelete: () => renderChats(view) }); });
+      row.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!sel.on) menu(); });
       list.appendChild(row);
     }
+    sel.decorate();
   };
   let tm;
-  $('.search-box input', view).addEventListener('input', (e) => { clearTimeout(tm); tm = setTimeout(() => draw(e.target.value), 160); });
+  search.addEventListener('input', (e) => { clearTimeout(tm); tm = setTimeout(() => draw(e.target.value), 160); });
   draw('');
-  $('.search-box input', view).focus();
+  search.focus();
 }

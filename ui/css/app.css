@@ -300,17 +300,17 @@ button.section-title:hover { color: var(--text-0); }
 
 /* plain checkboxes, drawn in the theme's colours (WebKitGTK keeps the
    light GTK one in dark mode); the .switch rules below override them */
-input[type=checkbox] {
+input[type=checkbox], .sel-box {
   -webkit-appearance: none; appearance: none; width: 15px; height: 15px; flex: none;
   border: 1.5px solid var(--text-3); border-radius: 4px; background: var(--bg-0);
   display: inline-grid; place-content: center; vertical-align: -3px; margin: 0 6px 0 2px; cursor: pointer;
 }
-input[type=checkbox]::before {
+input[type=checkbox]::before, .sel-box::before {
   content: ''; width: 9px; height: 9px; background: #fff; transform: scale(0); transition: transform .1s;
   clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
 }
-input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
-input[type=checkbox]:checked::before { transform: scale(1); }
+input[type=checkbox]:checked, [aria-checked="true"] > .sel-box { background: var(--accent); border-color: var(--accent); }
+input[type=checkbox]:checked::before, [aria-checked="true"] > .sel-box::before { transform: scale(1); }
 input[type=checkbox]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input[type=checkbox]:disabled { opacity: .5; cursor: default; }
 .switch { position: relative; width: 34px; height: 20px; flex-shrink: 0; display: inline-block; }
@@ -1622,6 +1622,15 @@ mark.find-hit.cur { background: rgba(255, 140, 0, .75); }
 .archived-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); }
 .archived-open { flex: 1; min-width: 0; text-align: left; padding: 6px 6px; border-radius: 6px; }
 .archived-open:hover { background: var(--row-hover); }
+.archived-head { display: flex; justify-content: flex-end; margin: -4px 0 8px; }
+/* selecting many (bulk_select.js): every row a checkbox, and a bar with the count and its buttons */
+.select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; margin: 0 0 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.select-bar .sel-count { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--text-1); }
+.sidebar .select-bar { margin: 4px 8px 0; }
+.sidebar .select-bar .sel-count { flex-basis: 100%; padding: 0 2px; }
+.sidebar.collapsed .select-bar { display: none; }
+.selectable .more { display: none; }
+.selectable[aria-checked="true"], .selectable[aria-checked="true"]:hover { background-color: var(--accent-soft); }
 .research-card { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); font-size: 13.5px; }
 .research-card .grow { min-width: 0; }
 .out-files { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }

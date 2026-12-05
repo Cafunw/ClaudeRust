@@ -1237,3 +1237,35 @@ fn a_start_in_default_mode_asks_first_and_do_it_here_refuses_it() {
         let _ = std::fs::remove_dir_all(folder);
     });
 }
+
+#[test]
+fn a_list_of_conversations_is_deleted_and_what_could_not_be_is_said() {
+    block_on(async {
+        let api = api(stalled).await;
+        let h = chat(&api);
+        // the running one: its reply streams, then goes quiet
+        h.send("Hi");
+        until("the reply to stream", || h.path().get(1).filter(|m| m.content[0]["text"] == "Partial answer").map(|_| ())).await;
+        let mk = |title: &str| {
+            let c = h.st.db.conv_create("code", "claude-opus-5-5", None, Some("/p"), &json!({})).unwrap();
+            h.st.db.conv_set_title(&c.id, title).unwrap();
+            c.id
+        };
+        let (lead, child, plain, other) = (mk("Lead"), mk("Child"), mk("Plain"), mk("Other"));
+        h.st.db.conv_set_parent(&child, Some(&lead)).unwrap();
+        let ids = vec![h.conv.clone(), lead.clone(), "gone".into(), plain.clone()];
+        let r = clauderust_lib::commands::delete_many(h.app.handle(), &h.st, ids).await;
+        assert_eq!(r["deleted"], json!([h.conv, lead, plain]), "past the one that failed");
+        assert_eq!(r["failed"].as_array().unwrap().len(), 1, "{r}");
+        assert_eq!((r["failed"][0]["id"].as_str(), r["failed"][0]["error"]["kind"].as_str()), (Some("gone"), Some("conversation_not_found")));
+        for id in [&h.conv, &lead, &plain] {
+            assert!(h.st.db.conv_get(id).is_err(), "{id} is still stored");
+        }
+        // the running turn was stopped, as the single delete stops it
+        until("the run to end", || (!h.st.runs.lock().contains_key(&h.conv)).then_some(())).await;
+        assert!(!h.st.live.lock().contains_key(&h.conv), "live state left");
+        // the session the deleted one started stays, a session of its own; the rest is untouched
+        assert!(h.st.db.conv_get(&child).unwrap().parent_id.is_none());
+        assert!(h.st.db.conv_get(&other).is_ok());
+    });
+}

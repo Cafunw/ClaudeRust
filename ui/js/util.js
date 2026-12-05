@@ -333,13 +333,15 @@ export function button(label, cls, onClick) {
   return b;
 }
 
+/** A question to confirm: `message` a sentence, or several (an array), each its own paragraph. */
 export function confirmDialog(message, { okLabel, danger = true } = {}) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
     const ok = button(okLabel || t('delete'), danger ? 'danger' : 'primary', () => { finish(true); m.close(); });
     const cancel = button(t('cancel'), '', () => { finish(false); m.close(); });
-    const m = modal({ title: '', body: `<p style="margin:4px 0 6px;font-size:14.5px;line-height:1.5">${esc(message)}</p>`, footer: [cancel, ok], onClose: () => finish(false) });
+    const body = [].concat(message).map((p) => `<p style="margin:4px 0 6px;font-size:14.5px;line-height:1.5">${esc(p)}</p>`).join('');
+    const m = modal({ title: '', body, footer: [cancel, ok], onClose: () => finish(false) });
     m.el.querySelector('.modal-head h2').remove();
     setTimeout(() => ok.focus(), 30);
   });

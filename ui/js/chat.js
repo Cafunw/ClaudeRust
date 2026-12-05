@@ -286,7 +286,7 @@ async function showUsage(anchor) {
   } catch (e) { errorToast(e); }
 }
 
-export async function conversationMenu(anchor, c, { onChange, onDelete } = {}) {
+export async function conversationMenu(anchor, c, { onChange, onDelete, onSelect } = {}) {
   const items = [
     { label: c.starred ? t('unstar') : t('star'), icon: 'star', onClick: async () => { await call('update_conversation', { req: { id: c.id, starred: !c.starred } }); c.starred = !c.starred; onChange && onChange(); emit('conversations-changed'); } },
     { label: t('rename'), icon: 'edit', onClick: async () => {
@@ -341,6 +341,8 @@ export async function conversationMenu(anchor, c, { onChange, onDelete } = {}) {
   );
   items.push(
     { sep: true },
+    // selecting many, this one first (bulk_select.js), where the list has it
+    onSelect && { label: t('select'), icon: 'check', onClick: onSelect },
     { label: t('delete'), icon: 'trash', danger: true, onClick: async () => {
       if (!(await confirmDialog(t('confirm_delete_chat')))) return;
       try { await call('delete_conversation', { id: c.id }); } catch (e) { errorToast(e); return; }
