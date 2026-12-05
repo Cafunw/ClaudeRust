@@ -43,6 +43,7 @@ const CLI_LIST = [
   { name: 'color', description: 'Set the prompt bar color for this session', argument_hint: '[red|blue]' },
   { name: 'focus', description: 'Toggle focus view', argument_hint: '[on|off]' },
   { name: 'heapdump', description: 'Dump the JS heap to the Desktop', argument_hint: '' },
+  { name: 'autocompact', description: 'Configure auto-compaction', argument_hint: '' },   // the app's own /auto-compact stands in for it
   { name: '__remote-workflow', description: 'Run the workflow script (server-launched sessions only)', argument_hint: '' },
   { name: 'workflow-launch-exec', description: 'Execute a server-launched workflow handoff', argument_hint: '' },
   { name: 'agents', description: '(removed) Ask Claude to create/manage subagents', argument_hint: '' },

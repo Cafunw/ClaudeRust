@@ -29,8 +29,8 @@ export function builtinCommands(ctx) {
 }
 
 // The Claude Code CLI's commands with no use outside a terminal (its prompt bar's colour, its focus view, a heap
-// dump) or in sessions the app never starts.
-const CLI_HIDDEN = new Set(['color', 'focus', 'heapdump', 'workflow-launch-exec']);
+// dump), in sessions the app never starts, or that the app has its own command for (/auto-compact for autocompact).
+const CLI_HIDDEN = new Set(['autocompact', 'color', 'focus', 'heapdump', 'workflow-launch-exec']);
 
 /** Of the commands the CLI offers a session (`cli`: name, description, argument_hint), those to add to the menu:
  *  not `known` to the app, nor hidden, internal or removed. They go to the CLI as typed. */
