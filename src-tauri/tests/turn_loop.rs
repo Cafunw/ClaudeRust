@@ -386,6 +386,38 @@ fn a_streamed_reply_is_stored_under_the_message() {
     });
 }
 
+/// `/auto-compact`: a conversation's own automatic compaction decides before a turn, over the setting's 85%.
+#[test]
+fn a_conversations_own_auto_compact_decides_when_the_engine_compacts() {
+    block_on(async {
+        let api = api(|b| Reply::Stream(reply(b, vec![text_block(0, &["Done."])], "end_turn"))).await;
+        let window = clauderust_lib::models::info("claude-opus-5-5").context as u64;
+        // the earlier answer filled `full`% of the window
+        for (own, full, compacts) in [(json!(null), 75, false), (json!(70), 75, true), (json!(false), 90, false), (json!(true), 90, true), (json!(30), 75, false), (json!(70), 60, false)] {
+            let h = chat(&api);
+            assert_eq!(h.st.settings.read().auto_compact_pct, 85);
+            h.st.db.conv_set_options(&h.conv, &json!({"auto_compact": own})).unwrap();
+            let msg = |id: &str, parent: Option<&str>, role: &str, meta: Value| Message {
+                id: id.into(),
+                conversation_id: h.conv.clone(),
+                parent_id: parent.map(Into::into),
+                role: role.into(),
+                content: json!([{"type": "text", "text": "Earlier"}]),
+                meta,
+                created_at: 1,
+            };
+            h.st.db.msg_insert(&msg("u1", None, "user", json!({}))).unwrap();
+            h.st.db.msg_insert(&msg("a1", Some("u1"), "assistant", json!({"usage": {"input_tokens": window * full / 100}}))).unwrap();
+            h.st.db.msg_insert(&msg("u2", Some("a1"), "user", json!({}))).unwrap();
+            h.st.db.conv_set_leaf(&h.conv, Some("u2")).unwrap();
+            engine::start(h.app.handle(), &h.st, &h.conv, "u2").unwrap();
+            assert_eq!(h.ended().await["error"], Value::Null);
+            let summary = &h.st.db.msg_get("u2").unwrap().meta["compact_summary"];
+            assert_eq!(summary.is_string(), compacts, "own {own}, {full}% full");
+        }
+    });
+}
+
 /// A chat whose reply calls the MCP server's `echo` tool, answered with
 /// `decision`: the calls the MCP server got and the tool result stored.
 fn tool_round_trip(decision: &str, message: Option<&str>) -> (Vec<Value>, Value) {

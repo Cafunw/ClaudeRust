@@ -1210,7 +1210,8 @@ fn is_resume_lost(text: &str) -> bool {
 /// it on for every session; none leaves the CLI's own. Chats have no Workflow tool.
 /// Fast mode is the CLI's only with `fastMode` in these flag settings (it says
 /// `sdk_opt_in_required` otherwise). The thinking switch turned off goes as
-/// `alwaysThinkingEnabled: false`, on the models where the CLI can turn it off.
+/// `alwaysThinkingEnabled: false`, on the models where the CLI can turn it off. A session's own automatic
+/// compaction goes there too; the flag settings are part of a kept CLI's key, so a change starts a new one.
 pub fn cli_session_flags(options: &Value, model: &str, chat: bool, thinking_default: bool, data_dir: &std::path::Path) -> Vec<String> {
     let m = crate::models::info(model);
     let mut out = vec![];
@@ -1226,6 +1227,20 @@ pub fn cli_session_flags(options: &Value, model: &str, chat: bool, thinking_defa
     }
     if !options["thinking"].as_bool().unwrap_or(thinking_default) && m.thinking_switch_cli {
         flags.insert("alwaysThinkingEnabled".into(), json!(false));
+    }
+    // The session's own automatic compaction (`/auto-compact`). Claude Code 2.1.326 compacts early only with a
+    // compact window of its own (otherwise at the model's limit), and takes a threshold as a percentage of it;
+    // `env` here reaches it as the process's own would (both probed against a mock API).
+    match crate::engine::own_auto_compact(options) {
+        Some(Value::Bool(on)) => {
+            flags.insert("autoCompactEnabled".into(), json!(on));
+        }
+        Some(pct) => {
+            flags.insert("autoCompactEnabled".into(), json!(true));
+            flags.insert("autoCompactWindow".into(), json!(m.context));
+            flags.insert("env".into(), json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": pct.to_string()}));
+        }
+        None => {}
     }
     if !flags.is_empty() {
         out.extend(["--settings".to_string(), flag_settings_file(data_dir, &Value::Object(flags)).display().to_string()]);
@@ -3077,7 +3092,7 @@ mod tests {
     }
 
     #[test]
-    fn effort_ultracode_fast_and_thinking_flags() {
+    fn effort_ultracode_fast_thinking_and_auto_compact_flags() {
         let dir = std::env::temp_dir().join(format!("clauderust-flags-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         // a code session's thinking is on unless switched off, a chat's off (the defaults the engines use)
@@ -3125,6 +3140,17 @@ mod tests {
         assert!(f(json!({"thinking": true}), "claude-opus-4-8", true).is_empty());
         for model in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"] {
             assert!(f(json!({"thinking": false}), model, true).is_empty(), "{model}");
+        }
+        // `/auto-compact`: on or off as it is; a threshold with a window of the model's size; the app's (none) leaves the CLI's own
+        assert_eq!(settings(&f(json!({"auto_compact": false}), "claude-opus-5-5", false)), json!({"autoCompactEnabled": false}));
+        assert_eq!(settings(&f(json!({"auto_compact": true}), "claude-opus-5-5", true)), json!({"autoCompactEnabled": true}));
+        let window = crate::models::info("claude-sonnet-5-5").context;
+        assert_eq!(
+            settings(&f(json!({"auto_compact": 70, "fast": true}), "claude-sonnet-5-5", false)),
+            json!({"autoCompactEnabled": true, "autoCompactWindow": window, "env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}})
+        );
+        for o in [json!({"auto_compact": null}), json!({"auto_compact": 30}), json!({"auto_compact": "70"}), json!({})] {
+            assert!(f(o.clone(), "claude-opus-5-5", false).is_empty(), "{o}");
         }
         // one file per set of flag settings, kept as it is
         let one = f(json!({"fast": true}), "claude-opus-5-5", true);

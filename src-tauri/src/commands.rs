@@ -1712,7 +1712,8 @@ fn usage_stats_of(st: &AppState, conversation_id: &str) -> AppResult<Value> {
     let context = crate::compact::context_tokens(&path[start..]);
     let window = models::info(&conv.model).context;
     Ok(json!({"input_tokens": tot.0, "output_tokens": tot.1, "cache_read_input_tokens": tot.2, "cache_creation_input_tokens": tot.3, "cost_usd": tot.4,
-              "context_tokens": context, "context_window": window, "auto_compact_pct": st.settings.read().auto_compact_pct,
+              "context_tokens": context, "context_window": window, "auto_compact_pct": engine::auto_compact_pct(&conv, &st.settings.read()),
+              "auto_compact_own": engine::own_auto_compact(&conv.options),
               "pending_compact": conv.options["pending_compact"].is_object()}))
 }
 
@@ -3673,7 +3674,8 @@ async fn context_breakdown_of(st: &AppState, conversation_id: &str) -> AppResult
         "used": actual.unwrap_or(estimated),
         "measured": actual.is_some(),
         "window": window,
-        "auto_compact_pct": settings.auto_compact_pct,
+        "auto_compact_pct": engine::auto_compact_pct(&conv, &settings),
+        "auto_compact_own": engine::own_auto_compact(&conv.options),
     }))
 }
 
