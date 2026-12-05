@@ -698,6 +698,10 @@ async fn send_into<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv: &cr
     if let Some(pc) = &pending {
         if pc.get("upto").and_then(|v| v.as_str()) == parent.as_deref() {
             meta["compact_summary"] = pc.get("summary").cloned().unwrap_or(Value::Null);
+            // the app's own (engine::compact_after_turn): its divider says so
+            if pc.get("auto") == Some(&json!(true)) {
+                meta["compact_auto"] = json!(true);
+            }
         }
     }
     let msg = Message {
@@ -1713,11 +1717,13 @@ pub async fn code_info(state: St<'_>, conversation_id: String) -> AppResult<Valu
 #[tauri::command]
 pub async fn usage_stats(state: St<'_>, conversation_id: String) -> AppResult<Value> {
     let st = state.inner().clone();
+    let cli = crate::claudecode::uses_cli(&st, &st.db.conv_get(&conversation_id)?).await;
     // after every answer, for each meter: the whole branch is read and parsed
-    blocking(move || usage_stats_of(&st, &conversation_id)).await
+    blocking(move || usage_stats_of(&st, &conversation_id, cli)).await
 }
 
-fn usage_stats_of(st: &AppState, conversation_id: &str) -> AppResult<Value> {
+/// `cli`: its turns run on the account (claudecode::uses_cli), where the app compacts only at a percentage of its own.
+fn usage_stats_of(st: &AppState, conversation_id: &str, cli: bool) -> AppResult<Value> {
     let conv = st.db.conv_get(conversation_id)?;
     let path = match &conv.current_leaf {
         Some(l) => st.db.path_to(l)?,
@@ -1740,8 +1746,8 @@ fn usage_stats_of(st: &AppState, conversation_id: &str) -> AppResult<Value> {
     let context = crate::compact::context_tokens(&path[start..]);
     let window = models::info(&conv.model).context;
     Ok(json!({"input_tokens": tot.0, "output_tokens": tot.1, "cache_read_input_tokens": tot.2, "cache_creation_input_tokens": tot.3, "cost_usd": tot.4,
-              "context_tokens": context, "context_window": window, "auto_compact_pct": engine::auto_compact_pct(&conv, &st.settings.read()),
-              "auto_compact_own": engine::own_auto_compact(&conv.options),
+              "context_tokens": context, "context_window": window, "auto_compact_pct": engine::app_compact_pct(&conv, &st.settings.read(), cli),
+              "auto_compact_own": engine::own_auto_compact(&conv.options), "auto_compact_cli": cli,
               "pending_compact": conv.options["pending_compact"].is_object()}))
 }
 
@@ -2549,6 +2555,7 @@ pub async fn compact_conversation(app: AppHandle, state: St<'_>, conversation_id
     };
     let s2 = summary.clone();
     engine::update_conv_options(&st, &conversation_id, |o| o["pending_compact"] = json!({"summary": s2, "upto": leaf}));
+    engine::compacted(&conversation_id);
     let _ = app.emit("compacted", json!({"conversation_id": conversation_id, "auto": false}));
     Ok(json!({"summary": summary, "context_before": before}))
 }
@@ -3668,6 +3675,7 @@ pub async fn context_breakdown(state: St<'_>, conversation_id: String) -> AppRes
 async fn context_breakdown_of(st: &AppState, conversation_id: &str) -> AppResult<Value> {
     let conv = st.db.conv_get(conversation_id)?;
     let settings = st.settings.read().clone();
+    let cli = crate::claudecode::uses_cli(st, &conv).await;
     let path = match &conv.current_leaf {
         Some(l) => st.db.path_to(l)?,
         None => vec![],
@@ -3726,8 +3734,9 @@ async fn context_breakdown_of(st: &AppState, conversation_id: &str) -> AppResult
         "used": actual.unwrap_or(estimated),
         "measured": actual.is_some(),
         "window": window,
-        "auto_compact_pct": engine::auto_compact_pct(&conv, &settings),
+        "auto_compact_pct": engine::app_compact_pct(&conv, &settings, cli),
         "auto_compact_own": engine::own_auto_compact(&conv.options),
+        "auto_compact_cli": cli,
     }))
 }
 

@@ -19,6 +19,8 @@
 //       "... expired sign-in ..."      -> the turn fails on an OAuth session that expired and couldn't be refreshed
 //       "... hit the usage limit ..."  -> the turn fails on the plan's usage limit, which resets 5pm
 //       "... slow ..."                 -> 150 words at 100 ms each (to test Stop)
+//       "... big context ..."          -> an answer whose usage leaves 150k tokens in the context (the app's own
+//                                         automatic compaction, /auto-compact)
 //       notes from linked sessions     -> "Noted: <the start of the first note>"
 //       anything else                  -> "Account answer to <text>. ..." in pieces
 //     with fast mode asked for (fastMode in the flag settings), each turn's init says it is off, as on an
@@ -173,7 +175,8 @@ function turns() {
     } else {
       await say(`Account answer to ${text}. The fake CLI streams this reply in pieces.`, 80);
     }
-    write({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, num_turns: 1, result: '', session_id: sid, total_cost_usd: 0.001, usage: { input_tokens: 10, output_tokens: 5 } });
+    const usage = { input_tokens: /\bbig context\b/i.test(text) ? 150000 : 10, output_tokens: 5 };
+    write({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, num_turns: 1, result: '', session_id: sid, total_cost_usd: 0.001, usage });
     // as the real CLI: after the result, from a request of its own
     if (has('--prompt-suggestions')) setTimeout(() => write({ type: 'prompt_suggestion', suggestion: `Tell me more about ${text.slice(0, 30)}`, uuid: `suggestion-${m}`, session_id: sid }), 300);
   };

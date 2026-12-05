@@ -334,6 +334,71 @@ test('fast mode the account can\'t use says so once, and its chip stops saying i
   await idle();
 });
 
+// ---- the app's commands while a reply runs (slash.js runsNow, chat.js sendQueued), and its own automatic
+// compaction on the account (engine.rs compact_after_turn)
+let acSession = null;
+/** Every text the fake CLI was sent as a message, in order. */
+const sentTexts = () => logLines().filter((l) => typeof l.said === 'string').map((l) => l.said);
+
+test('/auto-compact typed while a reply streams is set at once and never sent; a queued command runs as one when its turn comes', { skip, timeout: 120000 }, async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'clauderust-e2e-ac-'));
+  folders.push(cwd);
+  const conv = await ev(`__e2e.invoke('create_conversation', { req: { kind: 'code', cwd: ${S(cwd)}, options: { worktree: false, engine: 'claude-code', permission_mode: 'default' } } })`);
+  made.push(conv.id);
+  acSession = conv.id;
+  await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${S(conv.id)} } })`);
+  await waitFor('the session', `document.querySelector('#view .topbar .code-topinfo')?.textContent === ${S(path.basename(cwd))} && !!document.querySelector('#view .composer textarea')`);
+  assert.ok(await ev(`__e2e.type('e2e a slow reply')`));
+  await waitFor('the reply to stream', `__e2e.running() && __e2e.turns().some((t) => t.role === 'assistant' && t.text.includes('w3'))`);
+  // only changes something: the app's, at once
+  assert.ok(await ev(`__e2e.type('/auto-compact 10')`), 'taken while the reply runs');
+  await waitFor('the session\'s own value', `__e2e.invoke('context_breakdown', { conversationId: ${S(conv.id)} }).then((d) => d.auto_compact_own === 10)`, 5000);
+  const confirmed = await ev(`__e2e.t('ac_own_at', { n: 10 }) + ' ' + __e2e.t('ac_low')`);
+  await waitFor('its confirmation', `[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes(${S(confirmed)}))`, 5000);
+  // sends a prompt: it waits, and says so
+  assert.ok(await ev(`__e2e.type('/recap the slow reply')`));
+  await waitFor('it to wait', `[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes(__e2e.t('cmd_waits', { cmd: '/recap' })))`, 5000);
+  assert.ok(await ev('__e2e.running()'), 'all while the reply still runs');
+  assert.deepEqual(await ev(`[...document.querySelectorAll('#view .composer .queued .q-item')].map((q) => q.textContent.trim())`), ['/recap the slow reply'], 'only /recap waits');
+  // the slow reply ends; then /recap runs as the command it is: its prompt goes, as a turn of its own
+  await waitFor('the recap turn', `__e2e.turns().filter((t) => t.role === 'user').length === 2`, 60000);
+  await idle();
+  const recap = await ev(`__e2e.t('recap_p') + '\\n\\n' + __e2e.t('recap_for', { what: 'the slow reply' })`);
+  const sent = sentTexts();
+  assert.equal(sent.at(-1), recap, JSON.stringify(sent.slice(-3)));
+  assert.ok(!sent.some((s) => /\/auto-compact|\/recap/.test(s)), `no command went as typed: ${JSON.stringify(sent)}`);
+  assert.ok(!(await ev('__e2e.turns()')).some((t) => /\/auto-compact|\/recap/.test(t.text)), 'nor shows as a message');
+  assert.equal(await ev(`document.querySelectorAll('#view .composer .queued .q-item').length`), 0);
+});
+
+test('on the account a session at or past its threshold after a turn gets one /compact from the app, without loops', { skip, timeout: 120000 }, async () => {
+  assert.ok(acSession, 'the session of the test before, at 10%');
+  const compacts = () => sentTexts().filter((s) => s === '/compact').length;
+  const before = compacts();
+  assert.ok(await ev(`__e2e.type('e2e a big context please')`));
+  // after the turn, the CLI's own /compact, asked for by the app
+  for (let i = 0; i < 300 && compacts() === before; i++) await sleep(100);
+  assert.equal(compacts(), before + 1, JSON.stringify(sentTexts().slice(-3)));
+  await waitFor('the divider in place of a message', `[...document.querySelectorAll('#view .turn.user .compact-divider .lab')].some((l) => l.textContent === __e2e.t('compact_divider_auto'))`, 30000);
+  await idle();
+  assert.ok(!(await ev('__e2e.turns()')).some((t) => t.role === 'user' && t.text.trim() === '/compact'), 'no message of the person\'s says /compact');
+  // still past the threshold right after it (the fixed part alone is bigger): said once, not compacted again
+  assert.ok(await ev(`__e2e.type('e2e a big context again')`));
+  const low = await ev(`__e2e.t('ac_too_low', { n: 10 })`);
+  await waitFor('the note that the threshold is too low', `[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes(${S(low)}))`, 30000);
+  await idle();
+  await sleep(1500);
+  assert.equal(compacts(), before + 1, 'no second compaction');
+  // nor without the session having grown
+  await ev(`document.querySelectorAll('.toast').forEach((t) => t.remove())`);
+  assert.ok(await ev(`__e2e.type('e2e a big context once more')`));
+  await waitFor('the answer', `__e2e.turns().some((t) => t.text.includes('Account answer to e2e a big context once more.'))`);
+  await idle();
+  await sleep(1500);
+  assert.equal(compacts(), before + 1, 'still one');
+  assert.equal(await ev(`[...document.querySelectorAll('.toast')].filter((t) => t.textContent.includes(${S(low)})).length`), 0, 'said once');
+});
+
 test('screenshots of the failure cards, dark and in Turkish', { skip: skip || !process.env.CLAUDERUST_E2E_CARD_SHOTS, timeout: 90000 }, async () => {
   const shots = process.env.CLAUDERUST_E2E_CARD_SHOTS;
   fs.mkdirSync(shots, { recursive: true });

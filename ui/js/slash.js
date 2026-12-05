@@ -67,6 +67,22 @@ export function parse(text) {
   return m ? { name: m[1], args: (m[2] || '').trim() } : null;
 }
 
+/** The app's own command that `text` names (by its name or an alias), or null. */
+export function commandOf(text) {
+  const p = parse(String(text || ''));
+  return p ? builtins.find((c) => c.name === p.name || (c.aliases || []).includes(p.name)) || null : null;
+}
+
+// The app's commands that only change or show something: they run at once, even while Claude responds. The others
+// send a prompt or can't run during a turn (/compact, /clear, /branch, /rewind, /plan, /init, the CLI's own…): typed
+// then, they wait in the queue and are run as commands when their turn comes (chat.js sendQueued).
+const RUN_NOW = new Set(['auto-compact', 'doctor', 'model', 'effort', 'fast', 'ultracode', 'permissions', 'theme', 'skills', 'keybindings', 'login', 'logout',
+  'config', 'mcp', 'context', 'cost', 'usage', 'budget', 'rename', 'copy', 'export', 'diff', 'terminal', 'changes', 'tasks', 'workflows',
+  'artifacts', 'resume', 'help', 'shortcuts', 'todos', 'hooks', 'memory', 'watch', 'schedule']);
+
+/** Whether `text` is one of the app's commands that runs at once while a turn runs. */
+export const runsNow = (text) => RUN_NOW.has((commandOf(text) || {}).name);
+
 /**
  * Handle a message that starts with "/". Returns { handled: true } when a
  * built-in ran, { prompt } when the text should be sent (possibly
@@ -78,7 +94,7 @@ const SESSION_ONLY = new Set(['compact', 'context', 'cost', 'budget', 'clear', '
 export async function handle(text, ctx) {
   const p = parse(text);
   if (!p) return null;
-  const b = builtins.find((c) => c.name === p.name || (c.aliases || []).includes(p.name));
+  const b = commandOf(text);
   // one of the app's, not for this kind of session or engine: say so rather than send it as a message
   if (b && !offered(b, ctx)) {
     const cmd = `/${p.name}`;
@@ -107,6 +123,17 @@ export async function handle(text, ctx) {
     } catch { /* fall through */ }
   }
   return null;
+}
+
+/** What to do with `text` and `atts` that weren't sent from the box when typed (queued while a turn ran, written by a
+ *  button), as the box does with what is typed: { handled } (the app ran it), { keep } (it couldn't run as typed) or
+ *  { text, atts } to send; one of the app's commands is never sent as typed. `resolved`: what a command handed back. */
+export async function resolveTyped({ text, atts = [], resolved }, ctx) {
+  if (resolved || !text.trim().startsWith('/')) return { text, atts };
+  const r = await handle(text, ctx);
+  if (r && (r.handled || r.keep)) return r;
+  if (r && r.prompt) return { text: r.prompt, atts: [...atts, ...(r.attachments || [])] };
+  return { text, atts };
 }
 
 registerCommand({

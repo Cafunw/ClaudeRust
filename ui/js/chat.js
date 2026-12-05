@@ -17,7 +17,7 @@ import { questionCard } from './ask_question.js';
 import * as artifacts from './artifacts.js';
 import { PAGE_TURNS, pageStart, parked, drawWithin, FRAME_BUDGET, OPEN_BUDGET } from './turnwindow.js';
 import { retryLabel } from './retry_ui.js';
-import { handle as runCommand } from './slash.js';
+import { handle as runCommand, commandOf, resolveTyped } from './slash.js';
 import { panelStep } from './branch_panel.js';
 import { announce, streamAnnouncer } from './a11y.js';
 import { speechText, readAloud, readingKey, stopReading, readAloudAvailable, onVoicesReady } from './readaloud.js';
@@ -160,9 +160,10 @@ export async function openConversation(id, { focus = true } = {}) {
     onStop: () => stopTurn(id),
     onOptions: (patch) => persistOptions(patch),
     onEditLast: () => editLastUserMessage(),
-    onQueue: (text, atts) => {
+    // `resolved`: what a command handed back, sent as it is
+    onQueue: (text, atts, resolved) => {
       if (!queues.has(id)) queues.set(id, []);
-      queues.get(id).push({ text, atts });
+      queues.get(id).push({ text, atts, resolved: !!resolved });
       showQueue(id);
     },
     context: () => ({ conversationId: id, cwd: cur && cur.conv.cwd, engine: (cur && cur.conv.options && cur.conv.options.engine) || 'builtin', conv: cur && cur.conv }),
@@ -171,6 +172,9 @@ export async function openConversation(id, { focus = true } = {}) {
   $('.composer-slot', bottom).appendChild(composer.el);
   $('.composer-hint', bottom).textContent = '';
   composer.setRunning(!!data.running, !!data.waiting);
+  // what is still queued here shows again, and a command of it that waited for the conversation to be open runs now
+  showQueue(id);
+  if (!data.running && (queues.get(id) || []).length) setTimeout(() => sendQueued(id), 300);
 
   renderTopbar();
   cur.order = data.turns.map((x) => x.id);
@@ -484,6 +488,7 @@ export async function reload() {
   markLast();
   rebuildArtifacts();
   renderTopbar();
+  if (cur.conv.options && cur.conv.options.pending_compact) drawPendingCompact();
   document.title = cur.conv.title || 'ClaudeRust';
   cur.running = data.running;
   cur.composer.setRunning(!!data.running, !!data.waiting);
@@ -888,6 +893,8 @@ function renderUserTurn(el, turn) {
   const same = sameSnapshot(el.__usig, sig);
   el.__usig = sig;
   if (same) return;
+  // the app's own compaction on the account (engine.rs compact_after_turn): its divider, not a message of the person's
+  if (turn.meta && turn.meta.auto_compact) { el.replaceChildren(compactDivider(null, true)); return; }
   el.innerHTML = `${turn.meta && turn.meta.compact_summary ? '<div class="cd-slot"></div>' : ''}${noteRowsHtml(note)}${atts ? attachmentsHtml(atts.items) : ''}
     ${text ? `<div class="user-bubble"><span class="avatar">${esc(initials(name))}</span><div class="user-text">${esc(text)}</div></div>` : ''}
     <div class="turn-actions"></div>`;
@@ -930,13 +937,18 @@ function renderUserTurn(el, turn) {
   }
 }
 
-/** After /compact: show where the summary will start. */
-export function showPendingCompact() {
-  if (!cur) return;
+/** Where a summary waiting for the next message will start (/compact, or the app's own after a turn). */
+function drawPendingCompact() {
   cur.colEl.querySelectorAll('.compact-divider.pending').forEach((x) => x.remove());
   const d = compactDivider(t('compact_pending_d'), false);
   d.classList.add('pending');
   cur.colEl.appendChild(d);
+}
+
+/** After /compact: show where the summary will start. */
+export function showPendingCompact() {
+  if (!cur) return;
+  drawPendingCompact();
   scrollToBottom(true);
   // its tooltip says a compaction is pending
   refreshMeters(cur.id);
@@ -990,6 +1002,9 @@ function startEdit(el, turn, text) {
     const v = ta.value.trim();
     // once: a double click or a held Enter would send the edit twice
     if (!v || saving) return;
+    // one of the app's commands isn't a message: it runs from the box, never sent as typed
+    const cmd = commandOf(v);
+    if (cmd) { toast(t('cmd_not_in_edit', { cmd: `/${cmd.name}` }), 'error'); return; }
     saving = true;
     saveBtn.disabled = true;
     try {
@@ -1333,15 +1348,46 @@ function showQueue(convId) {
   cur.composer.showQueue(q, (i) => { q.splice(i, 1); showQueue(convId); });
 }
 
+/** Whether queued `item` still has to be run as a command (typed with a "/"; not what a command handed back). */
+const commandItem = (item) => !item.resolved && item.text.trim().startsWith('/');
+
+/** Send `item` ({ text, atts, resolved }) in the open conversation as if typed in its box now (slash.js
+ *  resolveTyped). Resolves to whether a message went (a turn started). */
+async function sendTyped(item) {
+  const r = await resolveTyped(item, commandContext());
+  if (r.handled || r.keep) {
+    // nothing goes: what was attached comes back into the box, and so does a command that couldn't run as typed
+    if (r.keep) { const draft = cur.composer.getText().trim(); cur.composer.setText(draft ? `${draft}\n\n${item.text}` : item.text); }
+    for (const a of item.atts || []) cur.composer.addStaged(a);
+    return false;
+  }
+  await sendInConversation(r.text, r.atts);
+  return true;
+}
+
+/** Send what was queued in `convId`, in order, until one starts a turn. A command among it waits until its
+ *  conversation is open again (it runs there, as typed in its box); something that started there meanwhile (the
+ *  app's automatic compaction) goes first, and the queue after it. */
 async function sendQueued(convId) {
   const q = queues.get(convId);
-  if (!q || !q.length) return;
-  const next = q.shift();
-  showQueue(convId);
-  try {
-    if (cur && cur.id === convId) await sendInConversation(next.text, next.atts);
-    else { await call('send_message', { req: { conversation_id: convId, text: next.text, attachment_ids: next.atts.map((a) => a.id).filter(Boolean) } }); emit('conversations-changed', CHATS_ONLY); }
-  } catch (e) { errorToast(e); }
+  while (q && q.length) {
+    const open = cur && cur.id === convId;
+    if (!open && commandItem(q[0])) return;
+    const next = q.shift();
+    showQueue(convId);
+    try {
+      if (open) {
+        if (await sendTyped(next)) return;
+      } else {
+        await call('send_message', { req: { conversation_id: convId, text: next.text, attachment_ids: next.atts.map((a) => a.id).filter(Boolean) } });
+        emit('conversations-changed', CHATS_ONLY);
+        return;
+      }
+    } catch (e) {
+      if (e && e.kind === 'conversation_busy') { q.unshift(next); showQueue(convId); } else errorToast(e);
+      return;
+    }
+  }
 }
 
 /** After a turn of the open conversation `id`: its suggested next message (prompt_suggest.js), from the fast
@@ -1522,7 +1568,7 @@ onUi('send-message', ({ conversationId, text }) => {
     showQueue(cur.id);
     return;
   }
-  sendInConversation(text, []).catch(errorToast);
+  sendTyped({ text }).catch(errorToast);
 });
 // the CLI ignored ultracode (dynamic workflows off for the account): say so once per chat
 const ucWarned = new Set();

@@ -1168,7 +1168,8 @@ tr.dv-comment td, tr.dv-comment-edit td { padding: 4px 10px 6px 80px; background
 .compact-divider { margin: 6px 0 14px; }
 .compact-divider .cd-head { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: 0; cursor: pointer; color: var(--text-2); font-size: 12px; padding: 4px 0; }
 .compact-divider .cd-head .line { flex: 1; height: 1px; background: var(--border); }
-.compact-divider .cd-head:hover { color: var(--text-0); }
+.compact-divider button.cd-head:hover { color: var(--text-0); }
+.compact-divider div.cd-head { cursor: default; }
 .compact-divider .cd-body { margin-top: 8px; padding: 12px 14px; background: var(--bg-1); border-radius: 10px; font-size: 13px; max-height: 360px; overflow: auto; }
 .compact-divider.pending .cd-head .lab { color: var(--accent-ink); }
 .compact-divider { align-self: stretch; width: 100%; }

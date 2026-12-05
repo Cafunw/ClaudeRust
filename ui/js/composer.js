@@ -361,32 +361,39 @@ export function createComposer(opts) {
 
   /** Send (or queue) what's in the box. Resolves to whether it went: sent,
    *  queued or handled as a command (the box is then cleared); false when
-   *  nothing was sent (empty, busy, stopped, failed). */
+   *  nothing was sent (empty, busy, stopped, failed). One of the app's commands
+   *  is never sent as typed: while Claude works, one that only changes or shows
+   *  something runs at once, anything else typed is queued (sent when it
+   *  finishes; a command among it is run as one then, chat.js sendQueued). */
   async function send() {
-    if (running && !(waiting && (ta.value.trim() || attachments.length))) {
-      // typing while Claude works queues the message (sent when it finishes)
-      if (ta.value.trim() && opts.onQueue && !attachments.some((a) => a.loading)) {
-        opts.onQueue(ta.value, attachments.slice());
-        ta.value = ''; attachments = []; renderAttachments(); autoGrow(ta);
-        if (opts.draftKey) store.drafts.delete(opts.draftKey);
-        updateSend();
-        return true;
-      }
+    const queueing = running && !(waiting && (ta.value.trim() || attachments.length));
+    if (queueing && !(ta.value.trim() && opts.onQueue && !attachments.some((a) => a.loading))) {
       opts.onStop && opts.onStop();
       return false;
     }
     let text = ta.value;
+    const hash = mode === 'code' && /^#\s+\S/.test(text) && !text.trim().includes('\n') && !attachments.length;
+    if (queueing && !hash && !slash.runsNow(text)) {
+      const cmd = slash.commandOf(text);
+      opts.onQueue(text, attachments.slice());
+      if (cmd) toast(t('cmd_waits', { cmd: `/${cmd.name}` }));
+      ta.value = ''; attachments = []; renderAttachments(); autoGrow(ta);
+      if (opts.draftKey) store.drafts.delete(opts.draftKey);
+      updateSend();
+      return true;
+    }
     if ((!text.trim() && !attachments.length) || busy || attachments.some((a) => a.loading)) return false;
     dismissSuggestion();
     busy = true; updateSend();
     const atts = attachments.slice();
     try {
-      if (mode === 'code' && /^#\s+\S/.test(text) && !text.trim().includes('\n') && !atts.length) {
+      if (hash) {
         const r = await slash.handleHash(text.trim(), cmdContext());
         if (r === true) { ta.value = ''; autoGrow(ta); if (opts.draftKey) store.drafts.delete(opts.draftKey); return true; }
         if (r === null) return false;
       }
-      if (text.trim().startsWith('/') && !atts.length) {
+      // (with attachments too: a command doesn't take them, they stay in the box)
+      if (text.trim().startsWith('/')) {
         const r = await slash.handle(text, cmdContext());
         if (r && r.handled) {
           ta.value = ''; autoGrow(ta);
@@ -397,7 +404,8 @@ export function createComposer(opts) {
         if (r && r.prompt) text = r.prompt;
         if (r && r.attachments && r.attachments.length) atts.push(...r.attachments);
       }
-      const ok = await opts.onSend(text, atts, { ...st });
+      // while Claude works, what a command handed back waits its turn as it is
+      const ok = queueing ? (opts.onQueue(text, atts, true), true) : await opts.onSend(text, atts, { ...st });
       if (ok === false) return false;
       ta.value = '';
       attachments = [];

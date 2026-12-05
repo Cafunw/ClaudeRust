@@ -1268,7 +1268,8 @@ fn is_resume_lost(text: &str) -> bool {
 /// Fast mode is the CLI's only with `fastMode` in these flag settings (it says
 /// `sdk_opt_in_required` otherwise). The thinking switch turned off goes as
 /// `alwaysThinkingEnabled: false`, on the models where the CLI can turn it off. A session's own automatic
-/// compaction goes there too; the flag settings are part of a kept CLI's key, so a change starts a new one.
+/// compaction switched on or off goes there too (a percentage is the app's to apply: engine::compact_after_turn);
+/// the flag settings are part of a kept CLI's key, so a change starts a new one.
 pub fn cli_session_flags(options: &Value, model: &str, chat: bool, thinking_default: bool, data_dir: &std::path::Path) -> Vec<String> {
     let m = crate::models::info(model);
     let mut out = vec![];
@@ -1285,19 +1286,10 @@ pub fn cli_session_flags(options: &Value, model: &str, chat: bool, thinking_defa
     if !options["thinking"].as_bool().unwrap_or(thinking_default) && m.thinking_switch_cli {
         flags.insert("alwaysThinkingEnabled".into(), json!(false));
     }
-    // The session's own automatic compaction (`/auto-compact`). Claude Code 2.1.326 compacts early only with a
-    // compact window of its own (otherwise at the model's limit), and takes a threshold as a percentage of it;
-    // `env` here reaches it as the process's own would (both probed against a mock API).
-    match crate::engine::own_auto_compact(options) {
-        Some(Value::Bool(on)) => {
-            flags.insert("autoCompactEnabled".into(), json!(on));
-        }
-        Some(pct) => {
-            flags.insert("autoCompactEnabled".into(), json!(true));
-            flags.insert("autoCompactWindow".into(), json!(m.context));
-            flags.insert("env".into(), json!({"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": pct.to_string()}));
-        }
-        None => {}
+    // The session's own automatic compaction (`/auto-compact`) on or off. With a percentage the app compacts the
+    // session itself and the CLI's own stays as it is, at its limit, as a safety net.
+    if let Some(on) = crate::engine::own_auto_compact(options).and_then(Value::as_bool) {
+        flags.insert("autoCompactEnabled".into(), json!(on));
     }
     if !flags.is_empty() {
         out.extend(["--settings".to_string(), flag_settings_file(data_dir, &Value::Object(flags)).display().to_string()]);
@@ -3242,15 +3234,13 @@ mod tests {
         for model in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"] {
             assert!(f(json!({"thinking": false}), model, true).is_empty(), "{model}");
         }
-        // `/auto-compact`: on or off as it is; a threshold with a window of the model's size; the app's (none) leaves the CLI's own
+        // `/auto-compact`: on or off as it is; a percentage is the app's to apply (engine::compact_after_turn), so the
+        // CLI gets no window nor threshold of it and keeps its own compaction; the app's default leaves the CLI's own
         assert_eq!(settings(&f(json!({"auto_compact": false}), "claude-opus-5-5", false)), json!({"autoCompactEnabled": false}));
         assert_eq!(settings(&f(json!({"auto_compact": true}), "claude-opus-5-5", true)), json!({"autoCompactEnabled": true}));
-        let window = crate::models::info("claude-sonnet-5-5").context;
-        assert_eq!(
-            settings(&f(json!({"auto_compact": 70, "fast": true}), "claude-sonnet-5-5", false)),
-            json!({"autoCompactEnabled": true, "autoCompactWindow": window, "env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}})
-        );
-        for o in [json!({"auto_compact": null}), json!({"auto_compact": 30}), json!({"auto_compact": "70"}), json!({})] {
+        assert!(f(json!({"auto_compact": 70, "fast": true}), "claude-sonnet-5-5", false).is_empty());
+        assert_eq!(settings(&f(json!({"auto_compact": 70, "fast": true}), "claude-opus-5-5", false)), json!({"fastMode": true}));
+        for o in [json!({"auto_compact": null}), json!({"auto_compact": 10}), json!({"auto_compact": 95}), json!({"auto_compact": 5}), json!({"auto_compact": "70"}), json!({})] {
             assert!(f(o.clone(), "claude-opus-5-5", false).is_empty(), "{o}");
         }
         // one file per set of flag settings, kept as it is

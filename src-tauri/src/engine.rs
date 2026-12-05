@@ -930,6 +930,9 @@ fn spawn_run<R: Runtime>(app: &AppHandle<R>, mut slot: RunSlot, parent_id: Strin
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         use futures_util::FutureExt;
+        // the app's own compaction on the account (`compact_after_turn`): a turn that isn't the person's, and the
+        // reading it started at
+        let compaction = st.db.msg_get(&parent_id).ok().filter(|m| m.meta["auto_compact"] == true).map(|m| m.meta["compact_at"].as_u64());
         let res = std::panic::AssertUnwindSafe(run(&app, &st, &conv_id, parent_id, resume, &cancel))
             .catch_unwind()
             .await
@@ -943,6 +946,10 @@ fn spawn_run<R: Runtime>(app: &AppHandle<R>, mut slot: RunSlot, parent_id: Strin
             log::error!("generation failed: {e}");
         }
         emit_state(&app, &conv_id, false, err);
+        if let Some(at) = compaction {
+            compaction_ended(&app, &st, &conv_id, res.as_ref().err(), at);
+            return;
+        }
         if !matches!(res, Err(AppError::Cancelled)) {
             crate::sidebar_cmds::turn_finished(&st, &conv_id);
         }
@@ -956,6 +963,7 @@ fn spawn_run<R: Runtime>(app: &AppHandle<R>, mut slot: RunSlot, parent_id: Strin
             if needs_title {
                 generate_title(&app, &st, &conv_id).await;
             }
+            compact_after_turn(&app, &st, &conv_id).await;
         }
     });
 }
@@ -1072,7 +1080,8 @@ async fn checkpoint_turn(st: &Arc<AppState>, conv_id: &str, parent: &str, cancel
     let Some(cwd) = conv.cwd.clone() else { return };
     let Ok(path) = st.db.path_to(parent) else { return };
     let Some(user) = path.iter().rev().find(|m| m.role == "user" && !render::is_tool_result_msg(m)).cloned() else { return };
-    if user.meta["checkpoint"].is_string() {
+    // (the app's own /compact on the account changes no file)
+    if user.meta["checkpoint"].is_string() || user.meta["auto_compact"] == true {
         return;
     }
     let data = st.data_dir.clone();
@@ -1104,52 +1113,152 @@ async fn checkpoint_turn(st: &Arc<AppState>, conv_id: &str, parent: &str, cancel
     }
 }
 
-/// Before a turn of the built-in engine: if the context is nearly full,
-/// summarize everything before the new user message.
-async fn auto_compact<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, parent: &str, cancel: &CancellationToken) {
+/// What the app's own automatic compaction keeps of a session for this run of the app (`compact_after_turn`):
+/// enough not to loop, nor to try again every turn.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct CompactMark {
+    /// A compaction ran: the next reading is the first after it.
+    compacted: bool,
+    /// What a compaction left when that was still at or past the threshold (the session's size at rest).
+    floor: Option<u64>,
+    /// The reading at which the last compaction failed.
+    failed_at: Option<u64>,
+    /// The person was told the threshold is below what the session needs at rest.
+    told: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum AfterTurn {
+    Nothing,
+    Compact,
+    /// At or past the threshold right after a compaction: said once.
+    TooLow,
+}
+
+/// How much (percent of the window) a session must grow after a compaction that left it at or past its
+/// threshold, or after one that failed, before the app compacts it again.
+const REGROW_PCT: u64 = 10;
+
+/// Whether the app compacts a session whose context holds `used` tokens of `window` after a turn, at threshold
+/// `pct` (percent of the window; 0 = it doesn't), given what `m` remembers of it (kept up to date here).
+pub(crate) fn after_turn(m: &mut CompactMark, used: Option<u64>, window: u64, pct: u32) -> AfterTurn {
+    let Some(used) = used.filter(|_| pct > 0 && window > 0) else { return AfterTurn::Nothing };
+    let over = used * 100 >= window * u64::from(pct);
+    if std::mem::take(&mut m.compacted) {
+        m.floor = over.then_some(used);
+        return if over && !std::mem::replace(&mut m.told, true) { AfterTurn::TooLow } else { AfterTurn::Nothing };
+    }
+    if !over {
+        (m.floor, m.failed_at) = (None, None);
+        return AfterTurn::Nothing;
+    }
+    let grown = |from: Option<u64>| from.is_none_or(|f| used >= f + window * REGROW_PCT / 100);
+    if grown(m.floor) && grown(m.failed_at) {
+        AfterTurn::Compact
+    } else {
+        AfterTurn::Nothing
+    }
+}
+
+static MARKS: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, CompactMark>>> = std::sync::LazyLock::new(Default::default);
+
+fn with_mark<T>(conv_id: &str, f: impl FnOnce(&mut CompactMark) -> T) -> T {
+    f(MARKS.lock().entry(conv_id.to_string()).or_default())
+}
+
+/// A compaction of `conv_id` ran (the app's own, or the person's /compact): the next reading is the first after it.
+pub(crate) fn compacted(conv_id: &str) {
+    with_mark(conv_id, |m| m.compacted = true);
+}
+
+/// After a turn of `conv_id` that ended well: the app's own automatic compaction (`/auto-compact`, and on the API
+/// engine Settings → Code). At or past the session's threshold of its model's window, by the reading the context
+/// meter shows, the session is compacted: the API engine summarizes it for the next message, as /compact does; on
+/// the account the session's CLI is asked for its own /compact, as the app's /compact does there. Only while nothing
+/// else runs or waits there (a turn, a permission card or question, a compaction), and without loops (`after_turn`).
+async fn compact_after_turn<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str) {
     let Ok(conv) = st.db.conv_get(conv_id) else { return };
-    let pct = auto_compact_pct(&conv, &st.settings.read());
-    if pct == 0 {
+    let Some(leaf) = conv.current_leaf.clone() else { return };
+    let Ok(path) = st.db.path_to(&leaf) else { return };
+    if conv.model.starts_with(crate::oai::PREFIX) {
         return;
     }
-    if conv.model.starts_with(crate::oai::PREFIX) || crate::claudecode::uses_cli(st, &conv).await {
+    // a command the CLI ran itself (its reply is the CLI's own): no reading of the context; its /compact is a compaction
+    if path.last().is_some_and(|m| m.role == "assistant" && m.meta["model"] == "<synthetic>") {
+        let asked = path.iter().rev().find(|m| m.role == "user" && !render::is_tool_result_msg(m)).map(|m| render::plain_text(&m.content)).unwrap_or_default();
+        if asked.trim_start().starts_with("/compact") {
+            compacted(conv_id);
+        }
         return;
     }
-    let Ok(path) = st.db.path_to(parent) else { return };
-    let Some(ui) = path.iter().rposition(|m| m.role == "user" && !render::is_tool_result_msg(m)) else { return };
-    if ui + 1 != path.len() || path[ui].meta["compact_summary"].is_string() {
-        return; // only at the start of a turn
+    let cli = crate::claudecode::uses_cli(st, &conv).await;
+    let pct = app_compact_pct(&conv, &st.settings.read(), cli);
+    let used = crate::compact::context_tokens(&path[crate::compact::start_index(&path).unwrap_or(0)..]);
+    let window = u64::from(models::info(&conv.model).context);
+    match with_mark(conv_id, |m| after_turn(m, used, window, pct)) {
+        AfterTurn::Nothing => return,
+        AfterTurn::TooLow => {
+            let _ = app.emit("auto-compact-low", json!({"conversation_id": conv_id, "pct": pct}));
+            return;
+        }
+        AfterTurn::Compact => {}
     }
-    let before = &path[..ui];
-    let start = crate::compact::start_index(before).unwrap_or(0);
-    let Some(used) = crate::compact::context_tokens(&before[start..]) else { return };
-    let window = models::info(&conv.model).context as u64;
-    if used * 100 < window * pct as u64 {
+    // a card still open, or something that started here meanwhile: the end of the next turn decides again
+    if st.pending_perms.lock().values().any(|v| v["conversation_id"] == conv_id) {
         return;
     }
+    let Ok(slot) = RunSlot::reserve(st, conv_id, "Claude is compacting this conversation.") else { return };
     let _ = app.emit("compacting", json!({"conversation_id": conv_id, "auto": true}));
+    if cli {
+        // the CLI's own /compact, as a message of the session that shows as a divider (chat.js); its turn ends in
+        // `compaction_ended` (spawn_run)
+        let msg = Message {
+            id: new_id(),
+            conversation_id: conv_id.to_string(),
+            parent_id: Some(leaf),
+            role: "user".into(),
+            content: json!([{"type": "text", "text": "/compact"}]),
+            meta: json!({"auto_compact": true, "compact_at": used}),
+            created_at: now_ms(),
+        };
+        match st.db.msg_insert(&msg).and_then(|_| st.db.conv_set_leaf(conv_id, Some(&msg.id))) {
+            Ok(()) => spawn_run(app, slot, msg.id, None),
+            Err(e) => compaction_ended(app, st, conv_id, Some(&e), used),
+        }
+        return;
+    }
+    emit_state(app, conv_id, true, None);
     // Stop ends the summary too (nothing is written or charged further)
     let summary = tokio::select! {
-        s = crate::compact::summarize(st, &conv.model, before, None) => s,
-        _ = cancel.cancelled() => Err(AppError::Cancelled),
+        s = crate::compact::summarize(st, &conv.model, &path, None) => s,
+        _ = slot.cancel.cancelled() => Err(AppError::Cancelled),
     };
-    match summary {
-        Ok(summary) => {
-            let user = &path[ui];
-            let mut meta = user.meta.clone();
-            meta["compact_summary"] = json!(summary);
-            meta["compact_auto"] = json!(true);
-            let _ = st.db.msg_update(&user.id, &user.content, &meta);
+    if let Ok(s) = &summary {
+        // as /compact's: the next message starts from it (written before the conversation is free again)
+        update_conv_options(st, conv_id, |o| o["pending_compact"] = json!({"summary": s, "upto": leaf, "auto": true}));
+    }
+    drop(slot);
+    emit_state(app, conv_id, false, None);
+    compaction_ended(app, st, conv_id, summary.as_ref().err(), used);
+}
+
+/// The end of the app's own compaction of `conv_id` (`compact_after_turn`) that started at reading `at`: said, and
+/// remembered, so a failure is said once and not tried again every turn. What waited for the session goes in now.
+fn compaction_ended<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, err: Option<&AppError>, at: Option<u64>) {
+    match err {
+        None => {
+            compacted(conv_id);
             let _ = app.emit("compacted", json!({"conversation_id": conv_id, "auto": true}));
         }
-        Err(AppError::Cancelled) => {
-            let _ = app.emit("compacted", json!({"conversation_id": conv_id, "auto": true}));
-        }
-        Err(e) => {
-            log::warn!("auto-compaction failed: {e}");
+        Some(AppError::Cancelled) => {}
+        Some(e) => {
+            log::warn!("automatic compaction failed: {e}");
+            with_mark(conv_id, |m| m.failed_at = at);
             let _ = app.emit("compacted", json!({"conversation_id": conv_id, "auto": true, "error": e.to_string(), "error_info": e}));
         }
     }
+    emit_conv_updated(app, conv_id);
+    crate::sessions::deliver_soon(app, st, conv_id);
 }
 
 /// The fallback model for an overloaded `conv.model` and the request rebuilt
@@ -1191,9 +1300,9 @@ pub(crate) fn turn_budget(conv: &Conversation, settings: &Settings) -> f64 {
     if b.is_finite() && b > 0.0 { b } else { 0.0 }
 }
 
-/// The thresholds `/auto-compact` takes (percent of the context window): lower compacts every few turns,
-/// higher leaves too little room for the next reply.
-pub(crate) const AUTO_COMPACT_PCT: std::ops::RangeInclusive<u64> = 50..=95;
+/// The thresholds `/auto-compact` takes (percent of the context window): a low one compacts often (each a request
+/// of its own), above 95 too little room is left for the next reply.
+pub(crate) const AUTO_COMPACT_PCT: std::ops::RangeInclusive<u64> = 10..=95;
 
 /// The conversation's own automatic compaction (`/auto-compact`): `false` (off), `true` (on) or a threshold in
 /// `AUTO_COMPACT_PCT`; None (the app's setting) for anything else.
@@ -1213,13 +1322,22 @@ pub(crate) fn auto_compact_pct(conv: &Conversation, settings: &Settings) -> u32 
     }
 }
 
+/// The threshold at which the app compacts this conversation after a turn (percent of the window; 0 = it doesn't):
+/// on the API engine `auto_compact_pct`; on the account (`cli`) only a percentage of its own, since on, off and the
+/// app's default leave it to the CLI's own compaction there, as Settings → Code says.
+pub(crate) fn app_compact_pct(conv: &Conversation, settings: &Settings, cli: bool) -> u32 {
+    if !cli {
+        return auto_compact_pct(conv, settings);
+    }
+    own_auto_compact(&conv.options).and_then(Value::as_u64).map_or(0, |n| n as u32)
+}
+
 /// The turn after `parent`; with `resume`, its reply that was cut off goes on
 /// (`continue_reply`) and the turn from there.
 async fn run<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, mut parent: String, mut resume: Option<Message>, cancel: &CancellationToken) -> AppResult<()> {
     // every engine's turn, to its end (an error, a panic or Stop included): the guard is dropped then
     let _awake = crate::keepawake::acquire();
     checkpoint_turn(st, conv_id, &parent, cancel).await;
-    auto_compact(app, st, conv_id, &parent, cancel).await;
     if cancel.is_cancelled() {
         return Err(AppError::Cancelled);
     }
@@ -2745,17 +2863,81 @@ mod tests {
         assert_eq!(pct(json!(false), &s), 0);
         assert_eq!(pct(json!(true), &s), 85);
         // out of bounds or not a whole number: the setting's
-        for bad in [json!(49), json!(96), json!(0), json!(70.5), json!("70"), json!(-70)] {
+        for bad in [json!(9), json!(96), json!(0), json!(70.5), json!("70"), json!(-70)] {
             assert_eq!(pct(bad.clone(), &s), 85, "{bad}");
             assert!(own_auto_compact(&json!({"auto_compact": bad})).is_none());
         }
-        assert_eq!((pct(json!(50), &s), pct(json!(95), &s)), (50, 95));
+        assert_eq!((pct(json!(10), &s), pct(json!(49), &s), pct(json!(95), &s)), (10, 49, 95));
         s.auto_compact_pct = 0;
         assert_eq!(pct(json!(null), &s), 0);
         assert_eq!(pct(json!(true), &s), 85, "on over a setting that is off: the default threshold");
         assert_eq!(pct(json!(60), &s), 60);
         s.auto_compact_pct = 95;
         assert_eq!(pct(json!(true), &s), 95);
+    }
+
+    #[test]
+    fn the_app_compacts_the_account_only_at_a_percentage_of_its_own() {
+        let mut s = Settings::default();
+        let app = |own: Value, s: &Settings, cli: bool| app_compact_pct(&Conversation { options: json!({"auto_compact": own}), ..Default::default() }, s, cli);
+        // the API engine: its own or Settings → Code's, as before
+        assert_eq!((app(json!(null), &s, false), app(json!(10), &s, false), app(json!(true), &s, false), app(json!(false), &s, false)), (85, 10, 85, 0));
+        // the account: a percentage of its own only; on, off and the default leave it to the CLI's own compaction
+        assert_eq!((app(json!(null), &s, true), app(json!(10), &s, true), app(json!(70), &s, true), app(json!(true), &s, true), app(json!(false), &s, true)), (0, 10, 70, 0, 0));
+        s.auto_compact_pct = 50;
+        assert_eq!((app(json!(null), &s, true), app(json!(null), &s, false)), (0, 50), "the setting is the API engine's");
+    }
+
+    #[test]
+    fn the_app_compacts_at_its_threshold_after_a_turn_without_loops() {
+        let w = 200_000;
+        let mut m = CompactMark::default();
+        // below, at and above 10% of the window
+        assert_eq!(after_turn(&mut m, Some(19_999), w, 10), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut m, Some(20_000), w, 10), AfterTurn::Compact);
+        assert_eq!(after_turn(&mut m, Some(150_000), w, 10), AfterTurn::Compact);
+        assert_eq!(after_turn(&mut m, Some(150_000), w, 70), AfterTurn::Compact);
+        assert_eq!(after_turn(&mut m, Some(139_999), w, 70), AfterTurn::Nothing);
+        // off (0), no reading, no window: never
+        for (used, window, pct) in [(Some(190_000), w, 0), (None, w, 10), (Some(190_000), 0, 10)] {
+            assert_eq!(after_turn(&mut m, used, window, pct), AfterTurn::Nothing);
+        }
+        // a compaction that leaves the session below its threshold: as before
+        m.compacted = true;
+        assert_eq!(after_turn(&mut m, Some(5_000), w, 10), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut m, Some(21_000), w, 10), AfterTurn::Compact);
+        // one that leaves it at or above (the fixed part alone is bigger): said once, and not again
+        // until it has grown by REGROW_PCT of the window
+        m.compacted = true;
+        assert_eq!(after_turn(&mut m, Some(25_000), w, 10), AfterTurn::TooLow);
+        assert_eq!(after_turn(&mut m, Some(25_000), w, 10), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut m, Some(44_999), w, 10), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut m, Some(45_000), w, 10), AfterTurn::Compact);
+        m.compacted = true;
+        assert_eq!(after_turn(&mut m, Some(26_000), w, 10), AfterTurn::Nothing, "said once");
+        assert_eq!(after_turn(&mut m, Some(30_000), w, 10), AfterTurn::Nothing);
+        // the threshold raised over it: forgotten, and compacted again once at the new one
+        assert_eq!(after_turn(&mut m, Some(30_000), w, 50), AfterTurn::Nothing);
+        assert_eq!(m.floor, None);
+        assert_eq!(after_turn(&mut m, Some(100_000), w, 50), AfterTurn::Compact);
+        // a failure: not tried again every turn, only once the session has grown
+        let mut f = CompactMark { failed_at: Some(100_000), ..Default::default() };
+        assert_eq!(after_turn(&mut f, Some(100_000), w, 50), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut f, Some(119_999), w, 50), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut f, Some(120_000), w, 50), AfterTurn::Compact);
+        // ...or once it went below its threshold and came back
+        assert_eq!(after_turn(&mut f, Some(10_000), w, 50), AfterTurn::Nothing);
+        assert_eq!(after_turn(&mut f, Some(100_000), w, 50), AfterTurn::Compact);
+    }
+
+    #[test]
+    fn a_compaction_is_remembered_per_session() {
+        let (a, b) = (new_id(), new_id());
+        compacted(&a);
+        assert!(with_mark(&a, |m| m.compacted));
+        assert!(!with_mark(&b, |m| m.compacted));
+        assert_eq!(with_mark(&a, |m| after_turn(m, Some(10), 1000, 1)), AfterTurn::TooLow);
+        assert_eq!(with_mark(&a, |m| (m.compacted, m.floor, m.told)), (false, Some(10), true));
     }
 
     #[test]
