@@ -16,7 +16,7 @@ const PASTE_AS_FILE = 6000;
 export const PRESET_STYLES = ['normal', 'concise', 'explanatory', 'formal', 'learning'];
 
 // What the Claude Code CLI applies by itself for a model in a folder: the effort it runs at when none is chosen,
-// whether Ultracode can be switched on, and whether its settings switch it on. Asked once per model and folder (it costs a CLI start): undefined
+// whether Ultracode can be switched on, whether its settings switch it on, and its commands. Asked once per model and folder (it costs a CLI start): undefined
 // until it answers, {} when it couldn't say.
 const ccInfo = new Map();
 function ccInfoOf(model, cwd, onReady) {
@@ -711,6 +711,8 @@ export function createComposer(opts) {
     persist,
     ultracodeOffered: () => ultracodeOffered(modelInfo(st.model)),
     ultracodeOn: () => ultracodeOn(modelInfo(st.model)),
+    /** The commands the Claude Code CLI offers this session (see ccInfoOf); [] until it says, or off the CLI. */
+    cliCommands: () => (ccInfoNow(modelInfo(st.model)) || {}).commands || [],
     /** The effort level the next turn runs at (null when the model has none). */
     effort: () => effortOf(modelInfo(st.model)),
     addPaths,

@@ -2189,8 +2189,8 @@ pub async fn workflows_clear(state: St<'_>, conversation_id: String) -> AppResul
 }
 
 /// What the CLI would do on its own for `model` in this folder: the effort level it runs at, whether
-/// Ultracode can be switched on (it needs a model with xhigh and dynamic workflows turned on), and
-/// whether settings switch it on.
+/// Ultracode can be switched on (it needs a model with xhigh and dynamic workflows turned on),
+/// whether settings switch it on, and the commands it offers a session here.
 #[tauri::command]
 pub async fn claude_code_session_info(state: St<'_>, model: String, cwd: Option<String>) -> AppResult<Value> {
     let (path, dir) = (state.settings.read().claude_code_path.clone(), state.data_dir.clone());

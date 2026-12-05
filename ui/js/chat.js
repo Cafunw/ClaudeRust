@@ -404,7 +404,7 @@ async function printConv(c) {
   document.body.appendChild(f);
 }
 
-async function exportConv(c, fmt) {
+export async function exportConv(c, fmt) {
   try {
     const content = await call('export_conversation', { id: c.id, format: fmt === 'json' || fmt === 'html' ? fmt : 'md' });
     const base = (c.title || 'conversation').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80);

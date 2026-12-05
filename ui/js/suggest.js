@@ -5,6 +5,15 @@ import { icon } from './icons.js';
 import { esc, h } from './util.js';
 import { allCommands } from './slash.js';
 
+/** The menu's commands for "/" + `query`: those whose name has it, the ones it starts first, at most 30. */
+export function matchCommands(list, query) {
+  const q = query.toLowerCase();
+  return list
+    .filter((c) => c.name.toLowerCase().includes(q))
+    .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))
+    .slice(0, 30);
+}
+
 /**
  * attachSuggest(textarea, { context: () => ({ kind, conversationId, cwd, engine }), anchor, onCommand })
  * Returns { isOpen(), close() } and handles keys itself while open.
@@ -45,11 +54,7 @@ export function attachSuggest(ta, { context, anchor, onPick }) {
     const ctx = context();
     let list = [];
     if (tok.type === '/') {
-      const q = tok.query.toLowerCase();
-      list = (await allCommands(ctx))
-        .filter((c) => c.name.toLowerCase().includes(q))
-        .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))
-        .slice(0, 30)
+      list = matchCommands(await allCommands(ctx), tok.query)
         .map((c) => ({ label: '/' + c.name, sub: c.description, hint: c.hint, icon: c.kind === 'custom' ? 'fileText' : 'zap', value: c }));
     } else {
       try {

@@ -14,7 +14,7 @@ export async function handleHash(text, ctx) { return hashHandler ? hashHandler(t
 
 /**
  * Register a built-in command.
- * { name, description: () => string, hint?, kinds?: ['code','chat'], engines?: ['builtin','claude-code'],
+ * { name, description: () => string, hint?, aliases?: [name], kinds?: ['code','chat'], engines?: ['builtin','claude-code'],
  *   run: async (args, ctx) => undefined | string }  — a returned string is sent as the prompt.
  */
 export function registerCommand(c) {
@@ -22,8 +22,22 @@ export function registerCommand(c) {
   if (i >= 0) builtins[i] = c; else builtins.push(c);
 }
 
+const offered = (c, ctx) => (!c.kinds || c.kinds.includes(ctx.kind || 'chat')) && (!c.engines || c.engines.includes(ctx.engine || 'builtin'));
+
 export function builtinCommands(ctx) {
-  return builtins.filter((c) => (!c.kinds || c.kinds.includes(ctx.kind || 'chat')) && (!c.engines || c.engines.includes(ctx.engine || 'builtin')));
+  return builtins.filter((c) => offered(c, ctx));
+}
+
+// The Claude Code CLI's commands with no use outside a terminal (its prompt bar's colour, its focus view, a heap
+// dump) or in sessions the app never starts.
+const CLI_HIDDEN = new Set(['color', 'focus', 'heapdump', 'workflow-launch-exec']);
+
+/** Of the commands the CLI offers a session (`cli`: name, description, argument_hint), those to add to the menu:
+ *  not `known` to the app, nor hidden, internal or removed. They go to the CLI as typed. */
+export function cliExtras(cli, known) {
+  return (cli || [])
+    .filter((c) => c && c.name && !known.has(c.name) && !CLI_HIDDEN.has(c.name) && !c.name.startsWith('_') && !/^\(removed\)/.test(c.description || ''))
+    .map((c) => ({ name: c.name, description: String(c.description || '').split('\n')[0], hint: c.argument_hint || '', kind: 'cli' }));
 }
 
 let customCache = { key: '', at: 0, list: [] };
@@ -36,12 +50,16 @@ export async function customCommands(ctx) {
   return list;
 }
 
-/** All commands for the menu: [{ name, description, hint, kind: 'builtin'|'custom', source }]. */
+/** All commands for the menu: [{ name, description, hint, kind: 'builtin'|'custom'|'cli', source }]. */
 export async function allCommands(ctx) {
   const b = builtinCommands(ctx).map((c) => ({ name: c.name, description: c.description(), hint: c.hint || '', kind: 'builtin' }));
   const custom = (ctx.kind === 'code' ? await customCommands(ctx) : []).filter((c) => !b.some((x) => x.name === c.name))
     .map((c) => ({ name: c.name, description: c.description, hint: c.argument_hint || '', kind: 'custom', source: c.source }));
-  return [...b, ...custom];
+  // a code session on the account: the CLI's own commands the app doesn't know, a newer CLI's included
+  const cli = ctx.kind === 'code' && ctx.engine === 'claude-code' && ctx.composer && ctx.composer.cliCommands
+    ? cliExtras(ctx.composer.cliCommands(), new Set([...builtins.map((c) => c.name), ...custom.map((c) => c.name)]))
+    : [];
+  return [...b, ...custom, ...cli];
 }
 
 export function parse(text) {
@@ -55,12 +73,18 @@ export function parse(text) {
  * expanded), or null when it isn't a command.
  */
 /** Commands that act on an existing session's state. */
-const SESSION_ONLY = new Set(['compact', 'context', 'cost', 'budget', 'clear', 'hooks', 'memory', 'todos', 'watch']);
+const SESSION_ONLY = new Set(['compact', 'context', 'cost', 'budget', 'clear', 'hooks', 'memory', 'todos', 'watch', 'rename', 'branch', 'copy', 'export']);
 
 export async function handle(text, ctx) {
   const p = parse(text);
   if (!p) return null;
-  const b = builtinCommands(ctx).find((c) => c.name === p.name);
+  const b = builtins.find((c) => c.name === p.name || (c.aliases || []).includes(p.name));
+  // one of the app's, not for this kind of session or engine: say so rather than send it as a message
+  if (b && !offered(b, ctx)) {
+    const cmd = `/${p.name}`;
+    toast(b.kinds && !b.kinds.includes(ctx.kind || 'chat') ? t('cmd_code_only', { cmd }) : t(b.engines.includes('claude-code') ? 'cmd_account_only' : 'cmd_api_only', { cmd }));
+    return { keep: true };
+  }
   if (b) {
     // a command that works on a session, run before there is one (the Code
     // page's box): keep what was typed and say why nothing happens
