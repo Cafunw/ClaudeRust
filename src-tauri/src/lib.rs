@@ -51,6 +51,7 @@ pub mod office;
 pub mod past_chats;
 pub mod pathguard;
 pub mod project_search;
+pub mod prompt_suggest;
 pub mod prompts;
 pub mod pullrequest;
 pub mod remote_files;
@@ -649,6 +650,7 @@ pub fn run() {
             commands::settings_export,
             commands::settings_import,
             commands::improve_prompt,
+            commands::suggest_prompt,
             commands::slash_list,
             commands::slash_expand,
             commands::slash_save,

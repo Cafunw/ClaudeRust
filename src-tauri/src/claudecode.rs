@@ -689,14 +689,28 @@ async fn write_line(stdin: &mut Option<tokio::process::ChildStdin>, v: &Value) {
     }
 }
 
+/// Where a CLI's prompt suggestions go: set as a turn that ended well is done (to the reply it follows), cleared
+/// when the next turn starts.
+type SuggestTo = Arc<parking_lot::Mutex<Option<Box<dyn Fn(&str) + Send>>>>;
+
+/// The suggestion a `prompt_suggestion` line of the CLI carries (`SUGGEST_FLAG`).
+fn suggestion_of(line: &str) -> Option<String> {
+    if !line.contains("\"prompt_suggestion\"") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    (v["type"] == "prompt_suggestion").then(|| v["suggestion"].as_str().unwrap_or_default().to_string())
+}
+
 /// A running CLI: its input, its output lines (read beside it, so one kept between turns never blocks on a
-/// full pipe) and the last lines it wrote to stderr.
+/// full pipe), the last lines it wrote to stderr, and where its prompt suggestions go.
 struct Proc {
     child: tokio::process::Child,
     stdin: Option<tokio::process::ChildStdin>,
     out: tokio::sync::mpsc::UnboundedReceiver<String>,
     err_tail: Arc<parking_lot::Mutex<VecDeque<String>>>,
     err_reader: tokio::task::JoinHandle<()>,
+    suggest: SuggestTo,
 }
 
 impl Proc {
@@ -705,10 +719,19 @@ impl Proc {
         let stdin = child.stdin.take();
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let (tx, out) = tokio::sync::mpsc::unbounded_channel();
+        let suggest = SuggestTo::default();
+        let to = suggest.clone();
         tokio::spawn(async move {
             let Some(stdout) = stdout else { return };
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(l)) = lines.next_line().await {
+                // it comes after a turn, while nothing reads the lines (or a title's request, which drops others)
+                if let Some(s) = suggestion_of(&l) {
+                    if let Some(f) = to.lock().as_ref() {
+                        f(&s);
+                    }
+                    continue;
+                }
                 if tx.send(l).is_err() {
                     break;
                 }
@@ -729,7 +752,7 @@ impl Proc {
                 t.push_back(l);
             }
         });
-        Ok(Proc { child, stdin, out, err_tail, err_reader })
+        Ok(Proc { child, stdin, out, err_tail, err_reader, suggest })
     }
 
     /// Let it exit on its own (or stop it, `broke_off`), then read what it last wrote: a process it left
@@ -979,9 +1002,24 @@ enum Start {
     Digest,
 }
 
-/// CLIs, by path, too old for `--thinking-display` (they exit on an unknown option).
-/// shortcut: kept until the app restarts, so updating such a CLI gets summaries only after a restart.
-static OLD_CLIS: parking_lot::Mutex<Vec<PathBuf>> = parking_lot::Mutex::new(Vec::new());
+/// CLIs, by path, too old for one of `NEWER_FLAGS` (they exit on an unknown option), and the flag.
+/// shortcut: kept until the app restarts, so updating such a CLI gets the flag only after a restart.
+static OLD_CLIS: parking_lot::Mutex<Vec<(PathBuf, &'static str)>> = parking_lot::Mutex::new(Vec::new());
+
+/// Claude Code's own suggestion of the person's next message after each turn (a `prompt_suggestion` line).
+const SUGGEST_FLAG: &str = "--prompt-suggestions";
+
+/// Flags of a turn's CLI that an older CLI refuses: the turn then runs once more without the one it named.
+const NEWER_FLAGS: [&str; 2] = ["--thinking-display", SUGGEST_FLAG];
+
+fn refused(cli: &std::path::Path, flag: &str) -> bool {
+    OLD_CLIS.lock().iter().any(|(c, f)| c == cli && *f == flag)
+}
+
+/// Whether the account's CLI writes the prompt suggestions (`SUGGEST_FLAG`): the app then asks for none.
+pub fn suggests(st: &AppState) -> bool {
+    find_cli(&st.settings.read().claude_code_path).is_some_and(|c| !refused(&c, SUGGEST_FLAG))
+}
 
 pub async fn run<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, user_msg_id: String, cancel: &CancellationToken) -> AppResult<()> {
     crate::shellenv::ready().await;
@@ -1613,8 +1651,12 @@ async fn launch(st: &AppState, conv: &crate::db::Conversation, settings: &crate:
     }
     args.extend(cli_session_flags(&conv.options, &conv.model, chat, !chat || settings.thinking_default, &st.data_dir));
     // without it a print-mode CLI gets the API's default for newer models: thinking with no text ("omitted")
-    if !OLD_CLIS.lock().iter().any(|c| c == cli) {
+    if !refused(cli, "--thinking-display") {
         args.extend(["--thinking-display".to_string(), "summarized".to_string()]);
+    }
+    // (a `prompt_suggestion` line after each turn: `Proc::start` hands it to the reply it follows)
+    if settings.prompt_suggestions && !conv.incognito && !refused(cli, SUGGEST_FLAG) {
+        args.push(SUGGEST_FLAG.into());
     }
     let opt_strs = |key: &str| -> Vec<String> { conv.options[key].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect() };
     let sdk_tools: Arc<SdkTools>;
@@ -1876,8 +1918,9 @@ async fn run_once<R: Runtime>(
     let mut session_id: Option<String> = None;
     let reused = match warm.take().map(|mut w| (matches!(w.proc.child.try_wait(), Ok(None)), w)) {
         Some((true, mut w)) if warm_here && w.key == key => {
-            // what it wrote while it waited (the end of the turn before)
+            // what it wrote while it waited (the end of the turn before); a suggestion after this is for no reply
             while w.proc.out.try_recv().is_ok() {}
+            *w.proc.suggest.lock() = None;
             session_id = Some(w.session).filter(|s| !s.is_empty());
             sdk_tools = w.tools;
             _spare_prompt = w.prompt;
@@ -1907,7 +1950,7 @@ async fn run_once<R: Runtime>(
             }
         }
     };
-    let Proc { child, mut stdin, mut out, err_tail, err_reader } = proc;
+    let Proc { child, mut stdin, mut out, err_tail, err_reader, suggest } = proc;
     // the line to this run: Stop for one workflow, a message while one runs
     let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<Cmd>();
     st.cc_ctl.lock().insert(conv_id.to_string(), Ctl { tx: ctl_tx, waiting: false, spare: false });
@@ -2465,7 +2508,7 @@ async fn run_once<R: Runtime>(
         let _ = app.emit("permission-resolved", json!({"request_id": req_id, "conversation_id": conv_id}));
     }
     let tail = err_tail.clone();
-    let mut proc = Some(Proc { child, stdin, out, err_tail, err_reader });
+    let mut proc = Some(Proc { child, stdin, out, err_tail, err_reader, suggest });
     // the earlier conversation didn't all go in: the CLI ended, or answered what it was only to take in
     let replay_cut = !replay_lines.is_empty() && !interrupted && ts.rows.len() == seeded;
     // Let the CLI exit on its own, then stop it and everything it started (what it last wrote, why it
@@ -2514,12 +2557,12 @@ async fn run_once<R: Runtime>(
         None => {}
     }
     let error = error.map(|e| turn_error(e, result.as_ref().unwrap_or(&Value::Null), &st.usage_limits.lock()));
-    // a CLI from before --thinking-display refuses to start with it: once more without it, from now on;
+    // a CLI from before a flag of `NEWER_FLAGS` refuses to start with it: once more without it, from now on;
     // the chat's kept CLI had gone before it read the message: once more with a new one
-    let old_cli = err_text.contains("--thinking-display") && !OLD_CLIS.lock().contains(&cli);
-    if ts.rows.len() == seeded && !interrupted && !delivered && (old_cli || (was_warm && result.is_none())) {
-        if old_cli {
-            OLD_CLIS.lock().push(cli);
+    let old_cli = NEWER_FLAGS.into_iter().find(|f| err_text.contains(f) && !refused(&cli, f));
+    if ts.rows.len() == seeded && !interrupted && !delivered && (old_cli.is_some() || (was_warm && result.is_none())) {
+        if let Some(f) = old_cli {
+            OLD_CLIS.lock().push((cli, f));
         }
         // nothing ran: the session's tip is where it was
         let tip = conv.options["cc_tip"].clone();
@@ -2535,6 +2578,18 @@ async fn run_once<R: Runtime>(
     // a workflow's wait is in no turn's own duration_ms: a turn that spanned one shows the wall time
     let wall_ms = result_at.filter(|_| ran_workflow && !delivered).map(|t| t.duration_since(run_start).as_millis() as u64);
     let settled = settle_rows(st, conv_id, &mut ts, &result, wall_ms, stopped, error.as_ref(), budget_stop.as_ref())?;
+    // the CLI's suggestion of the next message (`SUGGEST_FLAG`) comes after a turn that ended well, for its reply
+    // (none is set after a Stop or a failure: what the CLI then suggests goes nowhere)
+    if let (true, Some(p)) = (clean && !stopped && error.is_none() && budget_stop.is_none(), proc.as_ref()) {
+        if ts.rows.last().is_some_and(crate::prompt_suggest::ends_well) {
+            let (app, conv_id) = (app.clone(), conv_id.to_string());
+            *p.suggest.lock() = Some(Box::new(move |said: &str| {
+                if let Some(text) = crate::prompt_suggest::clean(said) {
+                    let _ = app.emit("prompt-suggestion", json!({"conversation_id": conv_id, "text": text}));
+                }
+            }));
+        }
+    }
     if !settled {
         match error {
             Some(e) if !delivered => return fail(e),
@@ -2949,6 +3004,33 @@ mod tests {
         assert!(is_resume_lost("Error: No conversation found with session ID: abc"));
         assert!(is_resume_lost("No message found with message.uuid of: x"));
         assert!(!is_resume_lost("rate limited"));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_suggestion_goes_to_its_reply_and_not_to_the_turn() {
+        assert_eq!(suggestion_of(r#"{"type":"prompt_suggestion","suggestion":"Run the tests","uuid":"u","session_id":"s"}"#).as_deref(), Some("Run the tests"));
+        assert_eq!(suggestion_of(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a \"prompt_suggestion\" line"}]}}"#), None);
+        assert_eq!(suggestion_of(r#"not JSON "prompt_suggestion""#), None);
+        // the CLI's lines through `Proc`, from a stand-in that writes back what it reads
+        let mut cmd = tokio::process::Command::new(if cfg!(windows) { "findstr" } else { "cat" });
+        if cfg!(windows) {
+            cmd.arg("^");
+        }
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut p = Proc::start(&mut cmd).unwrap();
+        let got: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+        let to = got.clone();
+        *p.suggest.lock() = Some(Box::new(move |s: &str| to.lock().push(s.to_string())));
+        for l in [json!({"type": "result", "subtype": "success"}), json!({"type": "prompt_suggestion", "suggestion": "Run the tests", "uuid": "u", "session_id": "s"}), json!({"type": "system", "subtype": "init"})] {
+            write_line(&mut p.stdin, &l).await;
+        }
+        p.stdin = None;
+        let mut kinds = vec![];
+        while let Some(l) = tokio::time::timeout(Duration::from_secs(20), p.out.recv()).await.unwrap() {
+            kinds.push(serde_json::from_str::<Value>(&l).unwrap()["type"].as_str().unwrap().to_string());
+        }
+        assert_eq!(kinds, ["result", "system"], "the turn never sees it");
+        assert_eq!(*got.lock(), ["Run the tests"]);
     }
 
     #[test]

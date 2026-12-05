@@ -395,6 +395,7 @@ const RENDER = {
     if ('code_execution' in store.settings) body.appendChild(row(t('set_code_exec'), t('set_code_exec_d'), toggle('code_execution')));
     body.appendChild(row(t('chat_search_toggle'), t('chat_search_toggle_d'), toggle('chat_search')));
     body.appendChild(row(t('send_enter'), t('send_enter_d', { key: `${isMac ? '⌘' : 'Ctrl'}+Enter` }), toggle('send_on_enter')));
+    body.appendChild(row(t('prompt_suggest'), t('prompt_suggest_d'), toggle('prompt_suggestions')));
     body.appendChild(h(`<h4>API</h4>`));
     body.appendChild(row(t('fallbacks_toggle'), t('fallbacks_toggle_d'), toggle('refusal_fallbacks')));
     {

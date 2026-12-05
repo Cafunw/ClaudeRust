@@ -49,6 +49,9 @@ pub struct Settings {
     pub prompt_caching: bool,
     pub custom_styles: Vec<CustomStyle>,
     pub send_on_enter: bool,
+    /// After a reply, a suggested next message in the empty composer that Tab takes (prompt_suggest.rs): one small
+    /// extra request after each reply.
+    pub prompt_suggestions: bool,
     /// Let Claude search and reference past chats (memory).
     pub chat_search: bool,
     /// Desktop notification when a response finishes in the background.
@@ -144,6 +147,7 @@ impl Default for Settings {
             prompt_caching: true,
             custom_styles: vec![],
             send_on_enter: true,
+            prompt_suggestions: true,
             chat_search: true,
             notifications: true,
             memory_enabled: false,
