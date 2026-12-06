@@ -28,6 +28,7 @@ import { newSection } from './sidebar.js';
 import { permissionInfo } from './mcp_tool_info.js';
 import { noteRowsHtml, showsBubble, sessionPermission, permissionAnswer } from './session_card.js';
 import { shouldAsk, suggestionsOn } from './prompt_suggest.js';
+import { steerFallback } from './send_keys.js';
 
 let cur = null;
 
@@ -166,6 +167,8 @@ export async function openConversation(id, { focus = true } = {}) {
       queues.get(id).push({ text, atts, resolved: !!resolved });
       showQueue(id);
     },
+    onSteer: (text, atts) => steerMessage(id, text, atts),
+    onFork: (text, atts) => forkAndSend(id, text, atts),
     context: () => ({ conversationId: id, cwd: cur && cur.conv.cwd, engine: (cur && cur.conv.options && cur.conv.options.engine) || 'builtin', conv: cur && cur.conv }),
   });
   cur.composer = composer;
@@ -206,6 +209,7 @@ export async function openConversation(id, { focus = true } = {}) {
   state.ro.observe(state.colEl);
   if (focus) composer.focus();
   showQueue(id);
+  drawSteers();
   workspace.setConversation(conv);
   document.title = conv.title || 'ClaudeRust';
 }
@@ -489,6 +493,7 @@ export async function reload() {
   rebuildArtifacts();
   renderTopbar();
   if (cur.conv.options && cur.conv.options.pending_compact) drawPendingCompact();
+  drawSteers();
   document.title = cur.conv.title || 'ClaudeRust';
   cur.running = data.running;
   cur.composer.setRunning(!!data.running, !!data.waiting);
@@ -1388,6 +1393,84 @@ async function sendQueued(convId) {
       return;
     }
   }
+}
+
+// ------------------------------------------------ messages to the running turn
+
+// Messages sent to a running turn that it hasn't taken yet (steer.rs), per conversation: { id, text, atts }.
+const steers = new Map();
+
+/** Send `text` to the turn running in `convId` (Enter while Claude works): shown at once, marked as waiting
+ *  until the turn takes it. One the turn can't take now (a prompt waits for an answer, attachments the
+ *  account's CLI can't take mid-turn, a CLI too old, a compaction) is queued instead, and the person told why. */
+async function steerMessage(convId, text, atts) {
+  try {
+    const r = await call('steer_message', { req: { conversation_id: convId, text, attachment_ids: atts.map((a) => a.id).filter(Boolean) } });
+    if (!steers.has(convId)) steers.set(convId, []);
+    steers.get(convId).push({ id: r.message_id, text, atts });
+    drawSteers();
+    scrollToBottom(true);
+  } catch (e) {
+    const refused = steerFallback(e);
+    if (!refused) throw e;
+    if (!queues.has(convId)) queues.set(convId, []);
+    queues.get(convId).push({ text, atts });
+    showQueue(convId);
+    if (refused.say) toast(tOr(refused.say, t('errk_steer_unavailable')));
+    // (the turn ended meanwhile: it goes now)
+    else if (cur && cur.id === convId && !cur.running) sendQueued(convId);
+  }
+  return true;
+}
+
+/** The messages waiting for the open conversation's turn to take them, after its turns. */
+function drawSteers() {
+  if (!cur) return;
+  const list = steers.get(cur.id) || [];
+  let col = cur.scrollEl.querySelector(':scope > .steer-col');
+  if (!list.length) { if (col) col.remove(); return; }
+  if (!col) { col = h('<div class="chat-col steer-col"></div>'); cur.scrollEl.appendChild(col); }
+  const name = initials(displayName());
+  col.innerHTML = list.map((s) => `<div class="steer-wait" data-steer="${esc(s.id)}"><div class="user-bubble"><span class="avatar">${esc(name)}</span><div class="user-text">${esc(s.text)}</div></div><div class="steer-note">${icon('clock', 12)}<span>${esc(t('steer_waiting'))}</span></div></div>`).join('');
+}
+
+on('steer-taken', ({ conversation_id, message_id }) => {
+  steers.set(conversation_id, (steers.get(conversation_id) || []).filter((s) => s.id !== message_id));
+  // (it shows where the turn took it, in place of its waiting copy)
+  if (cur && cur.id === conversation_id) reload().catch(() => {});
+});
+
+// what the turn never took (a Stop, a failure): back in the box, as queued messages come back on a Stop
+on('steer-returned', ({ conversation_id, ids }) => {
+  const list = steers.get(conversation_id) || [];
+  const back = list.filter((s) => ids.includes(s.id));
+  steers.set(conversation_id, list.filter((s) => !ids.includes(s.id)));
+  if (!back.length) return;
+  const text = back.map((s) => s.text).join('\n\n');
+  if (cur && cur.id === conversation_id) {
+    const draft = cur.composer.getText().trim();
+    cur.composer.setText(draft ? `${draft}\n\n${text}` : text);
+    for (const s of back) for (const a of s.atts || []) cur.composer.addStaged(a);
+    drawSteers();
+    toast(t('steer_returned'));
+  } else {
+    const draft = (store.drafts.get(conversation_id) || '').trim();
+    store.drafts.set(conversation_id, draft ? `${draft}\n\n${text}` : text);
+  }
+});
+
+/** Ctrl+Alt+Enter: the conversation as it is stored now (without an answer still coming) is copied, `text` is
+ *  sent in the copy, and the copy opens; a turn running here goes on. */
+async function forkAndSend(convId, text, atts) {
+  const r = await call('fork_conversation', { conversationId: convId, messageId: null });
+  try {
+    await call('send_message', { req: { conversation_id: r.conversation_id, text, attachment_ids: atts.map((a) => a.id).filter(Boolean) } });
+  } finally {
+    emit('conversations-changed');
+    emit('navigate', { name: 'chat', params: { id: r.conversation_id } });
+  }
+  toast(t('forked'));
+  return true;
 }
 
 /** After a turn of the open conversation `id`: its suggested next message (prompt_suggest.js), from the fast

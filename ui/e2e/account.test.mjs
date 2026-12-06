@@ -27,7 +27,7 @@ async function waitFor(what, expr, ms = 20000) {
     if (last) return last;
     await sleep(100);
   }
-  const page = await ev(`(location.href + ' ' + (document.querySelector('#view')?.innerText || document.body.innerText)).slice(0, 300)`).catch((e) => e.message);
+  const page = await ev(`(location.href + ' ' + JSON.stringify([...document.querySelectorAll('#view .composer [data-act=send]')].map((b) => b.className)) + ' ' + JSON.stringify(window.__e2e ? __e2e.turns().slice(-2).map((t) => t.text.slice(0, 40)) : null) + ' ' + (document.querySelector('#view')?.innerText || document.body.innerText)).slice(0, 500)`).catch((e) => e.message);
   throw new Error(`timed out waiting for ${what}; last: ${JSON.stringify(last)}; the page: ${page}; the fake CLI's starts: ${runs().map((r) => r.argv.slice(0, 3).join(' ')).join(' | ')}; its last lines: ${JSON.stringify(logLines().slice(-6))}`);
 }
 
@@ -332,6 +332,101 @@ test('fast mode the account can\'t use says so once, and its chip stops saying i
   assert.ok(await ev(`__e2e.type('e2e fast works now')`));
   await waitFor('the chip on again', `JSON.stringify(${chip}) === ${JSON.stringify(JSON.stringify(on))}`);
   await idle();
+});
+
+// ---- sending while the CLI works (steer.rs, claudecode.rs): Enter goes to it now (its next step takes it, or the
+// turn it starts once the reply ended), Shift+Enter queues, Ctrl+Alt+Enter forks
+/** Type `text` in the box and press Enter with `mods`, as the person does. */
+const press = (text, mods = {}) => ev(`(() => {
+  const ta = document.querySelector('#view .composer textarea');
+  ta.focus();
+  ta.value = ${S(text)};
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...${S(mods)} }));
+  return true;
+})()`);
+const streams = () => waitFor('the reply to stream', `__e2e.running() && /\\bw3\\b/.test(__e2e.turns().at(-1)?.text || '')`);
+/** The fake CLI's log lines for each message it read with this text. */
+const reads = (text) => logLines().filter((l) => l.said === text);
+let steerSession = null;
+/** Open the session of these tests unless it is (opened again, what is typed meanwhile goes to the view being replaced). */
+async function openSteerSession() {
+  if ((await ev(`__e2e.store.route.params?.id || null`)) !== steerSession) await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${S(steerSession)} } })`);
+  await waitFor('the session', `__e2e.store.route.params?.id === ${S(steerSession)} && !!document.querySelector('#view .composer textarea') && __e2e.turns().length > 0`);
+  await sleep(300);
+}
+
+test('on the account, Enter during a reply goes to the CLI now and its next step takes it; Shift+Enter queues', { skip, timeout: 120000 }, async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'clauderust-e2e-steer-'));
+  folders.push(cwd);
+  const conv = await ev(`__e2e.invoke('create_conversation', { req: { kind: 'code', cwd: ${S(cwd)}, options: { worktree: false, engine: 'claude-code', permission_mode: 'default' } } })`);
+  made.push(conv.id);
+  steerSession = conv.id;
+  await ev(`__e2e.emit('navigate', { name: 'chat', params: { id: ${S(conv.id)} } })`);
+  await waitFor('the session', `document.querySelector('#view .topbar .code-topinfo')?.textContent === ${S(path.basename(cwd))} && !!document.querySelector('#view .composer textarea')`);
+  assert.ok(await ev(`__e2e.type('e2e slow steps please')`));
+  await streams();
+  await press('e2e steer note');
+  await waitFor('the message, waiting', `[...document.querySelectorAll('#view .steer-wait')].some((el) => el.innerText.includes('e2e steer note'))`, 5000);
+  await waitFor('the next step', `__e2e.turns().some((t) => t.text.includes('Next step saw: e2e steer note.'))`, 30000);
+  let turns = await idle();
+  assert.equal(await ev(`document.querySelectorAll('#view .steer-wait').length`), 0);
+  const at = turns.findIndex((x) => x.role === 'user' && x.text.includes('e2e steer note'));
+  assert.ok(at > 0 && turns[at + 1].text.includes('Next step saw: e2e steer note.'), JSON.stringify(turns.map((x) => x.text.slice(0, 40))));
+  // written once, as a person's message with its own id, while the turn ran
+  const line = reads('e2e steer note');
+  assert.equal(line.length, 1, JSON.stringify(line));
+  assert.ok(line[0].uuid && line[0].origin === 'human', JSON.stringify(line[0]));
+  assert.ok(logLines().some((l) => (l.step_took || []).includes('e2e steer note')), 'taken at the step after it');
+
+  // Shift+Enter: the agent doesn't see it; it goes when the turn ends
+  assert.ok(await ev(`__e2e.type('e2e slow steps again')`));
+  await streams();
+  await press('e2e queued note', { shiftKey: true });
+  await waitFor('it in the queue', `[...document.querySelectorAll('#view .composer .queued .q-item')].some((q) => q.textContent.includes('e2e queued note'))`, 5000);
+  await waitFor('the step that saw nothing', `__e2e.turns().some((t) => t.text.includes('Next step saw: nothing.'))`, 30000);
+  await waitFor('the queued message\'s answer', `__e2e.turns().some((t) => t.role === 'assistant' && t.text.includes('Account answer to e2e queued note'))`, 30000);
+  turns = await idle();
+  assert.equal(reads('e2e queued note').length, 1);
+  assert.equal(reads('e2e queued note')[0].uuid, null, 'sent as a turn of its own');
+});
+
+test('on the account, Enter after the CLI\'s last step: the turn the CLI starts for it is read, and it goes once', { skip, timeout: 120000 }, async () => {
+  assert.ok(steerSession, 'the session of the test before');
+  assert.ok(await ev(`__e2e.type('e2e slow short please')`));
+  await streams();
+  await press('e2e late note');
+  await waitFor('its answer', `__e2e.turns().some((t) => t.role === 'assistant' && t.text.includes('Account answer to e2e late note'))`, 30000);
+  const turns = await idle();
+  assert.equal(reads('e2e late note').length, 1, 'written once');
+  const at = turns.findIndex((x) => x.role === 'user' && x.text.includes('e2e late note'));
+  assert.match(turns[at - 1].text, /w19/, 'after the reply it came during');
+  // the conversation as stored, drawn anew
+  await cdp.send('Page.reload', { ignoreCache: true });
+  await sleep(500);
+  await waitFor('the app to start', STARTED, 60000);
+  await ev(PRELUDE);
+  await openSteerSession();
+  await waitFor('the message in its place', `__e2e.turns().some((t) => t.role === 'user' && t.text.includes('e2e steer note')) && __e2e.turns().some((t) => t.text.includes('Account answer to e2e late note'))`);
+});
+
+test('on the account, Ctrl+Alt+Enter forks the conversation and sends there; the original finishes its reply', { skip, timeout: 120000 }, async () => {
+  assert.ok(steerSession, 'the session of the tests before');
+  await openSteerSession();
+  assert.ok(await ev(`__e2e.type('e2e slow steps for the fork')`));
+  await streams();
+  await press('e2e fork note', { ctrlKey: true, altKey: true });
+  const fork = await waitFor('the fork to open', `__e2e.store.route.name === 'chat' && __e2e.store.route.params.id !== ${S(steerSession)} && __e2e.store.route.params.id`);
+  made.push(fork);
+  await waitFor('the fork\'s answer', `!__e2e.running() && __e2e.turns().at(-1)?.role === 'assistant' && __e2e.turns().some((t) => t.role === 'user' && t.text.includes('e2e fork note'))`, 30000);
+  const users = (await ev('__e2e.turns()')).filter((x) => x.role === 'user').map((x) => x.text.split('\n')[0]);
+  assert.deepEqual(users.slice(0, 2), ['e2e slow steps please', 'e2e steer note'], 'the earlier messages');
+  assert.deepEqual(users.slice(-2), ['e2e slow steps for the fork', 'e2e fork note']);
+  // the fork's CLI resumes the session where it was stored, so the message the original was answering goes with the new one
+  assert.equal(reads('e2e slow steps for the fork\ne2e fork note').length, 1, JSON.stringify(logLines().filter((l) => l.said).slice(-3)));
+  const orig = await waitFor('the original to finish', `__e2e.invoke('get_conversation', { id: ${S(steerSession)} }).then((d) => !d.running && d)`, 30000);
+  const text = JSON.stringify(orig.turns);
+  assert.ok(text.includes('Next step saw: nothing.') && !text.includes('e2e fork note'), 'its reply, without the fork\'s message');
 });
 
 // ---- the app's commands while a reply runs (slash.js runsNow, chat.js sendQueued), and its own automatic

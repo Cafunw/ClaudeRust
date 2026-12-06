@@ -1,6 +1,7 @@
 // The message composer: text input, attachments, model / tools menus.
 import * as keymap from './keymap.js';
 import * as slash from './slash.js';
+import { sendAction, sendLabels, route } from './send_keys.js';
 import { attachSuggest } from './suggest.js';
 import { icon } from './icons.js';
 import { t, tOr } from './i18n.js';
@@ -179,8 +180,15 @@ export function createComposer(opts) {
     </div>
   </div>`);
   const ta = $('textarea', el);
-  // (cut short in a narrow window: the whole of it on hover)
-  if (mode === 'chat') Object.assign($('.composer-note', el), { textContent: t('disclaimer'), title: t('disclaimer') });
+  // (cut short in a narrow window: the whole of it on hover); while Claude works, the keys that send instead
+  const note = $('.composer-note', el);
+  const drawNote = () => {
+    const keys = running && !waiting && opts.onSteer ? keysHint() : '';
+    const said = keys || (mode === 'chat' ? t('disclaimer') : '');
+    Object.assign(note, { textContent: said, title: said });
+    note.classList.toggle('keys', !!keys);
+  };
+  drawNote();
   const sendBtn = $('[data-act=send]', el);
   const attEl = $('.attachments', el);
   const activeEl = $('.active-tools', el);
@@ -265,17 +273,25 @@ export function createComposer(opts) {
     sendBtn.innerHTML = icon(name, 16);
   }
 
+  /** The keys while Claude works: send now, queue, fork, new line (with "send with Enter" on or off). */
+  function keysHint() {
+    const k = sendLabels(store.settings.send_on_enter !== false);
+    return t('steer_keys', { now: k.now, queue: k.queue, fork: k.fork, newline: k.newline });
+  }
+
   function updateSend() {
     if (running && !waiting && opts.onQueue && ta.value.trim()) {
       sendBtn.disabled = false;
       sendBtn.classList.remove('stop');
-      sendBtn.classList.add('queue');
+      sendBtn.classList.add('steer');
       sendIcon('arrowUp');
-      sendBtn.setAttribute('aria-label', t('queue_send'));
-      sendBtn.title = t('queue_send');
+      // the button sends now, as the send key does; the tooltip names the other keys too
+      const now = opts.onSteer ? t('steer_send') : t('queue_send');
+      sendBtn.setAttribute('aria-label', now);
+      sendBtn.title = opts.onSteer ? `${now} · ${keysHint()}` : now;
       return;
     }
-    sendBtn.classList.remove('queue');
+    sendBtn.classList.remove('steer');
     if (running && !(waiting && (ta.value.trim() || attachments.length))) {
       sendBtn.disabled = false;
       sendBtn.classList.add('stop');
@@ -361,19 +377,26 @@ export function createComposer(opts) {
 
   /** Send (or queue) what's in the box. Resolves to whether it went: sent,
    *  queued or handled as a command (the box is then cleared); false when
-   *  nothing was sent (empty, busy, stopped, failed). One of the app's commands
-   *  is never sent as typed: while Claude works, one that only changes or shows
-   *  something runs at once, anything else typed is queued (sent when it
-   *  finishes; a command among it is run as one then, chat.js sendQueued). */
-  async function send() {
-    const queueing = running && !(waiting && (ta.value.trim() || attachments.length));
-    if (queueing && !(ta.value.trim() && opts.onQueue && !attachments.some((a) => a.loading))) {
+   *  nothing was sent (empty, busy, stopped, failed). `how`: "now" (while
+   *  Claude works, a message goes to it now: opts.onSteer), "queue" (sent when
+   *  it finishes) or "fork" (the conversation is copied and the message sent in
+   *  the copy: opts.onFork). One of the app's commands is never sent as typed,
+   *  whichever: while Claude works, one that only changes or shows something
+   *  runs at once, any other waits its turn (sent when it finishes; a command
+   *  among it is run as one then, chat.js sendQueued). */
+  async function send(how = 'now') {
+    const live = running && !(waiting && (ta.value.trim() || attachments.length));
+    if (live && how !== 'fork' && !(ta.value.trim() && opts.onQueue && !attachments.some((a) => a.loading))) {
       opts.onStop && opts.onStop();
       return false;
     }
     let text = ta.value;
     const hash = mode === 'code' && /^#\s+\S/.test(text) && !text.trim().includes('\n') && !attachments.length;
-    if (queueing && !hash && !slash.runsNow(text)) {
+    const to = route(how, { live, text, command: !!slash.commandOf(text), runsNow: slash.runsNow(text), hash, canSteer: !!opts.onSteer, canFork: !!opts.onFork });
+    const fork = to === 'fork';
+    const steer = to === 'steer';
+    const queueing = live && !fork && !steer;
+    if (to === 'queue') {
       const cmd = slash.commandOf(text);
       opts.onQueue(text, attachments.slice());
       if (cmd) toast(t('cmd_waits', { cmd: `/${cmd.name}` }));
@@ -393,7 +416,7 @@ export function createComposer(opts) {
         if (r === null) return false;
       }
       // (with attachments too: a command doesn't take them, they stay in the box)
-      if (text.trim().startsWith('/')) {
+      if (!fork && text.trim().startsWith('/')) {
         const r = await slash.handle(text, cmdContext());
         if (r && r.handled) {
           ta.value = ''; autoGrow(ta);
@@ -405,7 +428,9 @@ export function createComposer(opts) {
         if (r && r.attachments && r.attachments.length) atts.push(...r.attachments);
       }
       // while Claude works, what a command handed back waits its turn as it is
-      const ok = queueing ? (opts.onQueue(text, atts, true), true) : await opts.onSend(text, atts, { ...st });
+      const ok = fork ? await opts.onFork(text, atts)
+        : steer ? await opts.onSteer(text, atts)
+          : queueing ? (opts.onQueue(text, atts, true), true) : await opts.onSend(text, atts, { ...st });
       if (ok === false) return false;
       ta.value = '';
       attachments = [];
@@ -662,10 +687,14 @@ export function createComposer(opts) {
       takeSuggestion();
       return;
     }
-    const sendOnEnter = store.settings.send_on_enter !== false;
-    if (e.key === 'Enter' && ((sendOnEnter && !e.shiftKey && !e.ctrlKey && !e.metaKey) || (!sendOnEnter && (e.ctrlKey || e.metaKey)))) {
+    const act = sendAction(e, { sendOnEnter: store.settings.send_on_enter !== false, running: running && !waiting });
+    if (act === 'newline') {
       e.preventDefault();
-      if (!running || ta.value.trim()) send();
+      ta.setRangeText('\n', ta.selectionStart, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input'));
+    } else if (act) {
+      e.preventDefault();
+      if (!running || ta.value.trim()) send(act);
     } else if (keymap.matches(e, 'history')) {
       // search messages sent before (like a shell's history search)
       e.preventDefault();
@@ -751,7 +780,7 @@ export function createComposer(opts) {
     state: st,
     // not from behind an open dialog (a view redrawn under Settings), which keeps the keyboard
     focus() { if (document.querySelector('.modal-scrim')) return; ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); },
-    setRunning(r, w) { running = r; waiting = !!(r && w); if (r) dismissSuggestion(); updateSend(); },
+    setRunning(r, w) { running = r; waiting = !!(r && w); if (r) dismissSuggestion(); updateSend(); drawNote(); },
     /** Running, but idle on a Claude Code workflow (a message goes straight in). */
     waiting: () => waiting,
     /** Show messages queued while Claude is responding. */

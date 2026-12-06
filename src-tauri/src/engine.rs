@@ -1358,7 +1358,21 @@ async fn run<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, 
     let mut turn_cost = 0.0f64;
     // set when the model was overloaded: the rest of the turn uses this one
     let mut turn_model: Option<String> = None;
+    // messages the person sends while this runs (steer.rs)
+    let _steer = crate::steer::open(app, conv_id, None);
     loop {
+        // what was sent meanwhile goes in before the next request (not into a cut-off reply going on)
+        if resume.is_none() {
+            let sent = crate::steer::take(conv_id);
+            if !sent.is_empty() {
+                for m in sent {
+                    let id = m.id.clone();
+                    parent = crate::steer::store(st, conv_id, m, &parent)?.id;
+                    crate::steer::taken(app, conv_id, &id);
+                }
+                checkpoint_turn(st, conv_id, &parent, cancel).await;
+            }
+        }
         steps += 1;
         // the reply that was cut off: it goes on with the model that wrote it
         let resumed = resume.take();
@@ -1693,14 +1707,23 @@ async fn run<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv_id: &str, 
                     }
                 }
             }
-            return Ok(());
+            // a message sent meanwhile is the next turn, at once (taken at the top of the loop)
+            if crate::steer::end_unless_waiting(conv_id) {
+                return Ok(());
+            }
+            (steps, stop_continues, turn_cost, parent) = (0, 0, 0.0, am_id.clone());
+            continue;
         }
 
         // ---- run tools
         let send_form = sanitize_assistant(&am.content, &all_tool_ids(&am.content));
         let tool_uses: Vec<Value> = send_form.into_iter().filter(|b| b["type"] == "tool_use").collect();
         if tool_uses.is_empty() {
-            return Ok(());
+            if crate::steer::end_unless_waiting(conv_id) {
+                return Ok(());
+            }
+            (steps, stop_continues, turn_cost, parent) = (0, 0, 0.0, am_id.clone());
+            continue;
         }
         let mut results: Vec<Value> = vec![];
         // Sub-agents (Task) run first, all in parallel.
@@ -2411,6 +2434,124 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cr-state-{}", crate::util::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         Arc::new(AppState::new(crate::db::Db::open_in_memory().unwrap(), dir.clone(), dir.join("mcp.json")))
+    }
+
+    /// A local Messages API for the turn loop: keeps each request's body and runs `arrived(n)` as the `n`th
+    /// (from 1) comes in, before answering it; the first asks for a tool, the others answer "Answer n".
+    async fn turn_api(file: String, arrived: impl Fn(usize) + Send + Sync + 'static) -> (String, Arc<parking_lot::Mutex<Vec<Value>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        std::env::set_var("NO_PROXY", "127.0.0.1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = Arc::new(parking_lot::Mutex::new(vec![]));
+        let (kept, arrived) = (bodies.clone(), Arc::new(arrived));
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let (kept, arrived, file) = (kept.clone(), arrived.clone(), file.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![];
+                    let mut chunk = [0u8; 16384];
+                    let body = loop {
+                        let Ok(k) = s.read(&mut chunk).await else { return };
+                        buf.extend_from_slice(&chunk[..k]);
+                        let Some(h) = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4) else { continue };
+                        let head = String::from_utf8_lossy(&buf[..h]).to_ascii_lowercase();
+                        let len = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                        if buf.len() >= h + len || k == 0 {
+                            break serde_json::from_slice::<Value>(&buf[h..]).unwrap_or_default();
+                        }
+                    };
+                    let n = {
+                        let mut k = kept.lock();
+                        k.push(body);
+                        k.len()
+                    };
+                    arrived(n);
+                    let mut events = vec![json!({"type": "message_start", "message": {"id": format!("msg_{n}"), "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [], "usage": {"input_tokens": 10, "output_tokens": 1}}})];
+                    let stop = if n == 1 {
+                        events.push(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}}));
+                        events.push(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json!({"file_path": file}).to_string()}}));
+                        "tool_use"
+                    } else {
+                        events.push(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}));
+                        events.push(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": format!("Answer {n}")}}));
+                        "end_turn"
+                    };
+                    events.push(json!({"type": "content_block_stop", "index": 0}));
+                    events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}}));
+                    events.push(json!({"type": "message_stop"}));
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").await;
+                    for ev in &events {
+                        let data = format!("event: {}\ndata: {ev}\n\n", ev["type"].as_str().unwrap_or(""));
+                        let _ = s.write_all(format!("{:x}\r\n{data}\r\n", data.len()).as_bytes()).await;
+                    }
+                    let _ = s.write_all(b"0\r\n\r\n").await;
+                    let _ = s.flush().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), bodies)
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_mid_turn_goes_in_before_the_next_request_and_one_after_the_last_is_the_next_turn() {
+        let st = test_state();
+        let dir = st.data_dir.join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        let conv = st.db.conv_create("code", "claude-opus-5-5", None, Some(&dir.display().to_string()), &json!({"permission_mode": "bypassPermissions"})).unwrap();
+        let typed = |text: &str| Message {
+            id: new_id(),
+            conversation_id: conv.id.clone(),
+            parent_id: None,
+            role: "user".into(),
+            content: json!([{"type": "text", "text": text}]),
+            meta: json!({"typed": text}),
+            created_at: now_ms(),
+        };
+        let first = typed("read a.txt");
+        st.db.msg_insert(&first).unwrap();
+        st.db.conv_set_leaf(&conv.id, Some(&first.id)).unwrap();
+        // the person sends one while the first request is answered (its tool runs next), one while the last is
+        let (id, mid, late) = (conv.id.clone(), typed("use the other file"), typed("and say thanks"));
+        let (base, bodies) = turn_api(dir.join("a.txt").display().to_string(), move |n| {
+            match n {
+                1 => crate::steer::push(&id, mid.clone()).unwrap(),
+                2 => crate::steer::push(&id, late.clone()).unwrap(),
+                _ => {}
+            }
+        })
+        .await;
+        *st.api_key.write() = Some("sk-ant-test".into());
+        {
+            let mut s = st.settings.write();
+            s.base_url = base;
+            s.code_checkpoints = false;
+        }
+        let app = tauri::test::mock_app();
+        run(app.handle(), &st, &conv.id, first.id.clone(), None, &CancellationToken::new()).await.unwrap();
+
+        let bodies = bodies.lock().clone();
+        assert_eq!(bodies.len(), 3, "the tool's request, the next one, and the next turn's");
+        let last = |b: &Value| b["messages"].as_array().unwrap().last().unwrap().clone();
+        // taken before the next request: beside the tool's result
+        let blocks = last(&bodies[1])["content"].as_array().unwrap().clone();
+        assert_eq!(blocks.iter().map(|b| b["type"].as_str().unwrap()).collect::<Vec<_>>(), ["tool_result", "text"]);
+        assert_eq!(blocks[1]["text"], "use the other file");
+        // after the last request: the next turn, at once
+        assert_eq!(last(&bodies[2]), json!({"role": "user", "content": [{"type": "text", "text": "and say thanks"}]}));
+        assert_eq!(bodies[2]["messages"].as_array().unwrap().iter().rev().nth(1).unwrap()["content"][0]["text"], "Answer 2");
+        // stored once each, where they were taken, as the person's messages
+        let leaf = st.db.conv_get(&conv.id).unwrap().current_leaf.unwrap();
+        let path = st.db.path_to(&leaf).unwrap();
+        let rows: Vec<String> = path.iter().map(|m| format!("{}:{}", if render::is_tool_result_msg(m) { "tool" } else { &m.role }, render::plain_text(&m.content))).collect();
+        assert_eq!(rows[0], "user:read a.txt");
+        assert_eq!(rows[1].split(':').next(), Some("assistant"));
+        assert_eq!(rows[2].split(':').next(), Some("tool"));
+        assert_eq!(&rows[3..], ["user:use the other file", "assistant:Answer 2", "user:and say thanks", "assistant:Answer 3"]);
+        assert!(path[3].meta.get("typed").is_none() && path[3].meta.get("staged").is_none());
+        assert!(!crate::steer::waiting(&conv.id));
+        assert_eq!(crate::steer::push(&conv.id, typed("too late")), Err("idle"), "the turn is over");
     }
 
     #[test]

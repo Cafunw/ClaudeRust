@@ -7,6 +7,7 @@ import { esc, modal } from './util.js';
 import { registerCommand } from './slash.js';
 import * as workspace from './workspace.js';
 import * as keymap from './keymap.js';
+import { sendLabels } from './send_keys.js';
 
 const MOD = isMac ? '⌘' : 'Ctrl';
 
@@ -52,6 +53,8 @@ window.addEventListener('keyup', (e) => { if (e.key === 'Control') cycle = null;
 export const inTerminal = (e) => !!(e.target && e.target.closest && e.target.closest('.xterm'));
 
 export function openShortcuts() {
+  const onEnter = store.settings.send_on_enter !== false;
+  const k = sendLabels(onEnter);
   const rows = [
     [t('new_chat'), keymap.shown('new_chat')],
     [t('sc_palette'), keymap.shown('palette')],
@@ -61,9 +64,12 @@ export function openShortcuts() {
     [t('settings'), keymap.shown('settings')],
     [t('ws_toggle'), keymap.shown('workspace')],
     [t('sc_panes'), `${workspace.paneKey(1)} … ${workspace.paneKey(Math.min(8, workspace.tabOrder().length))}`],
-    [t('sc_send'), 'Enter'],
-    [t('sc_newline'), 'Shift+Enter'],
-    [t('sc_queue'), t('sc_queue_k')],
+    [t('sc_send'), k.now],
+    // (Shift+Enter while nothing runs; Alt+Enter also while Claude works)
+    [t('sc_newline'), onEnter ? `${keymap.label('Shift+Enter')}, ${k.newline}` : k.newline],
+    [t('sc_steer'), t('sc_queue_k', { key: k.now })],
+    [t('sc_queue'), t('sc_queue_k', { key: k.queue })],
+    [t('sc_fork'), k.fork],
     [t('sc_stop'), 'Esc'],
     [t('sc_edit_last'), '↑'],
     [t('sc_mention'), '@'],

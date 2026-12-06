@@ -18,6 +18,9 @@
 //       "... get flagged ..."          -> the turn fails as Sonnet 5.5's safeguards flagged it (the text of the owner's screenshot)
 //       "... expired sign-in ..."      -> the turn fails on an OAuth session that expired and couldn't be refreshed
 //       "... hit the usage limit ..."  -> the turn fails on the plan's usage limit, which resets 5pm
+//       "... slow steps ..."           -> 20 words at 100 ms each and a Bash call, then a step that says what
+//                                         messages sent meanwhile it took ("Next step saw: <them>." or "nothing")
+//       "... slow short ..."           -> 20 words at 100 ms each
 //       "... slow ..."                 -> 150 words at 100 ms each (to test Stop)
 //       "... big context ..."          -> an answer whose usage leaves 150k tokens in the context (the app's own
 //                                         automatic compaction, /auto-compact)
@@ -29,6 +32,9 @@
 //     generate_session_title request gets "E2E account chat", and initialize gets COMMANDS
 //     with --prompt-suggestions, a turn that ended well is followed 300 ms later by a prompt_suggestion line,
 //     "Tell me more about <the start of the text>"
+//     as the real CLI (2.1.326, capability msg_lifecycle_v1): a message that comes while a turn runs waits; one with
+//     a uuid is said `command_lifecycle` queued, then started when a step takes it or, once the turn ended (its
+//     result counts it in queued_turn_count), when it starts the next turn
 // Each start, with its arguments, what it read and its exit, is logged to log.jsonl beside it, with its pid.
 const fs = require('fs');
 const path = require('path');
@@ -87,6 +93,10 @@ const COMMANDS = [
 function turns() {
   const sid = `e2e-${process.pid}`;
   const waiting = new Map();
+  // the messages that came while a turn ran, and whether one runs
+  const queued = [];
+  let busy = false;
+  const lifecycle = (item, state) => item.uuid && write({ type: 'command_lifecycle', command_uuid: item.uuid, state, uuid: `lc-${item.uuid}-${state}`, session_id: sid });
   let n = 0;
   // the app's answer to our request `id`
   const ask = (request) => new Promise((resolve) => {
@@ -112,7 +122,7 @@ function turns() {
   const turn = async (text, notes) => {
     // fast mode asked for (the flag settings' fastMode): off as on an account without it, unless the message says "fast works"
     const fast = fastAsked() ? { fast_mode_state: /\bfast works\b/i.test(text) ? 'on' : 'off', fast_mode_disabled_reason: 'e2e_no_fast' } : {};
-    write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [], ...fast });
+    write({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-opus-5-5', tools: [], mcp_servers: [], capabilities: ['msg_lifecycle_v1'], ...fast });
     if (!notes && text.startsWith('/')) {
       // as the real CLI runs a command of its own: a synthetic reply, then a result with no model turn
       const said = `Ran ${text} in the CLI.`;
@@ -157,6 +167,18 @@ function turns() {
       let id = null;
       try { id = JSON.parse(result).id; } catch { /* an error text */ }
       await say(id ? `Started: ${id}` : `Not started: ${result}`, 0);
+    } else if (/\bslow steps\b/i.test(text)) {
+      await say(Array.from({ length: 20 }, (_, i) => `w${i}`).join(' '), 100);
+      const call = { type: 'tool_use', id: `toolu_steps_${process.pid}_${++m}`, name: 'Bash', input: { command: 'echo e2e', description: 'A step' } };
+      message(`msg_${process.pid}_steps${m}`, [call]);
+      write({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: 'e2e' }] }, parent_tool_use_id: null, session_id: sid, uuid: `${call.id}-result` });
+      // what came meanwhile goes in beside the tool's result, as the real CLI takes it at its next step
+      const taken = queued.splice(0);
+      for (const item of taken) lifecycle(item, 'started');
+      log({ step_took: taken.map((x) => x.text) });
+      await say(`Next step saw: ${taken.map((x) => x.text).join(' | ') || 'nothing'}.`, 0);
+    } else if (/\bslow short\b/i.test(text)) {
+      await say(Array.from({ length: 20 }, (_, i) => `w${i}`).join(' '), 100);
     } else if (/\bslow\b/i.test(text)) {
       await say(Array.from({ length: 150 }, (_, i) => `w${i}`).join(' '), 100);
     } else if (/\bartifact\b/i.test(text)) {
@@ -176,9 +198,20 @@ function turns() {
       await say(`Account answer to ${text}. The fake CLI streams this reply in pieces.`, 80);
     }
     const usage = { input_tokens: /\bbig context\b/i.test(text) ? 150000 : 10, output_tokens: 5 };
-    write({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, num_turns: 1, result: '', session_id: sid, total_cost_usd: 0.001, usage });
+    write({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, num_turns: 1, result: '', session_id: sid, total_cost_usd: 0.001, usage, queued_turn_count: queued.length });
     // as the real CLI: after the result, from a request of its own
     if (has('--prompt-suggestions')) setTimeout(() => write({ type: 'prompt_suggestion', suggestion: `Tell me more about ${text.slice(0, 30)}`, uuid: `suggestion-${m}`, session_id: sid }), 300);
+  };
+  // a turn, then the next of those that came meanwhile
+  const run = async (item) => {
+    busy = true;
+    await turn(item.text, item.notes);
+    busy = false;
+    const next = queued.shift();
+    if (next) {
+      lifecycle(next, 'started');
+      run(next);
+    }
   };
   readline.createInterface({ input: process.stdin }).on('line', (line) => {
     let v;
@@ -198,8 +231,12 @@ function turns() {
       const blocks = (v.message.content || []).filter((b) => b.type === 'text');
       const text = blocks.filter((b) => !b.text.startsWith('<')).map((b) => b.text).join('\n');
       const notes = (blocks.find((b) => b.text.startsWith('<session-notes>')) || {}).text || null;
-      log({ said: text, notes: !!notes, origin: v.origin ? v.origin.kind : null });
-      turn(text, notes);
+      log({ said: text, notes: !!notes, origin: v.origin ? v.origin.kind : null, uuid: v.uuid || null });
+      const item = { text, notes, uuid: v.uuid || null };
+      if (busy) {
+        queued.push(item);
+        lifecycle(item, 'queued');
+      } else run(item);
     }
   }).on('close', () => process.exit(0));
 }
