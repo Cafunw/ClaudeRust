@@ -40,14 +40,13 @@ export function toolHintsHtml(tool) {
   return hints.join('');
 }
 
-/** A tool row's label: its title (else its name), its icon and hints; with a description or a title,
- *  a disclosure that shows the description and the tool's own name (also on hover). */
+/** A tool row's label: its icon, its title (else its name), a destructive hint, and its description on
+ *  the same line; the name and the description are cut short, all of them (and the own name) in tooltips. */
 export function toolLabelHtml(tool) {
   const shown = tool.title || tool.name;
-  const head = `${tool.icons?.length ? iconHtml(tool.icons, 14, 'wrench') : ''}<span class="nm${tool.title ? ' titled' : ''}">${esc(shown)}</span>${toolHintsHtml(tool)}`;
-  if (!tool.description && shown === tool.name) return `<div class="tool-info">${head}</div>`;
-  const about = `${shown !== tool.name ? `<span class="mono">${esc(tool.name)}</span> ` : ''}${esc(tool.description || '')}`;
-  return `<details class="tool-info"><summary title="${esc(tool.description || tool.name)}">${head}${icon('chevDown', 12)}</summary><div class="tool-desc small muted">${about}</div></details>`;
+  const destructive = tool.destructive ? `<span class="tool-hint danger">${esc(t('tool_hint_destructive'))}</span>` : '';
+  const about = tool.description ? `<span class="tool-about" title="${esc(tool.description)}">${esc(tool.description)}</span>` : '';
+  return `${tool.icons?.length ? iconHtml(tool.icons, 14, 'wrench') : ''}<span class="nm${tool.title ? ' titled' : ''}" title="${esc(shown === tool.name ? shown : `${shown} · ${tool.name}`)}">${esc(shown)}</span>${destructive}${about}`;
 }
 
 /** Tool `name` of server `server` as the app last listed it (store.mcpServers), or null. */

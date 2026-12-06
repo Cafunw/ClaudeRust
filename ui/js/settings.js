@@ -19,7 +19,7 @@ import { openExtensionDirectory, updateExtension } from './extension_directory.j
 import { renderSkills } from './skills_page.js';
 import { renderMemory } from './memory_page.js';
 import { styleEditor } from './style_gen.js';
-import { wholeIn, acceleratorBinding, acceleratorFromEvent, cliProblem } from './settings_values.js';
+import { wholeIn, acceleratorBinding, acceleratorFromEvent, cliProblem, toolGroup, toolPolicy, groupPolicy, policyPatch } from './settings_values.js';
 
 const TABS = [
   ['general', 'user', 's_profile'],
@@ -96,7 +96,7 @@ export function openSettings(tab = 'general') {
   // what the shown tab subscribed to, undone when another tab is shown or Settings closes
   const leaving = [];
   const leave = () => { for (const f of leaving.splice(0)) f(); };
-  const m = modal({ title: t('settings'), body: root, wide: true, cls: 'tall', onClose: () => { current = null; stopRecording(); off(); leave(); } });
+  const m = modal({ title: t('settings'), body: root, wide: true, cls: 'tall', onClose: () => { current = null; stopRecording(); off(); leave(); openGroups.clear(); } });
   m.body.style.padding = '0';
   m.body.style.flex = '1';
   m.body.style.minHeight = '0';
@@ -668,23 +668,7 @@ function serverCard(s, redraw, status) {
   // (a server waiting for a sign-in says so in its badge and its Sign in button)
   if (s.error && s.status !== 'needs_auth') card.appendChild(errorNotice(s.error_info || s.error)).style.margin = '10px 0 0';
   card.appendChild(oauthControls(s, redraw));
-  if (s.tools.length) {
-    const tl = h('<div class="tools-list"></div>');
-    for (const tool of s.tools) {
-      const key = `${s.name}/${tool.name}`;
-      const pol = (store.settings.tool_policies || {})[key] || 'ask';
-      const r = h(`<div class="tool-policy">${toolLabelHtml(tool)}
-        <div class="segmented" role="group" aria-label="${esc(tool.title || tool.name)}">${['ask', 'allow', 'deny'].map((p) => `<button data-p="${p}" aria-pressed="${p === pol}" class="${p === pol ? 'on' : ''}">${t('policy_' + p)}</button>`).join('')}</div></div>`);
-      r.querySelectorAll('button').forEach((b) => b.onclick = () => {
-        r.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
-        // just this tool: the backend merges per tool, so an "always allow"
-        // given meanwhile from a prompt isn't overwritten by this copy
-        save({ tool_policies: { [key]: b.dataset.p } });
-      });
-      tl.appendChild(r);
-    }
-    card.appendChild(tl);
-  }
+  if (s.tools.length) card.appendChild(toolPolicies(s));
   if (s.logs && s.logs.length) {
     const lb = h(`<button class="btn sm ghost" style="margin-top:6px">${t('logs')}</button>`);
     const logs = h(`<div class="logs hidden">${esc(s.logs.join('\n'))}</div>`);
@@ -692,6 +676,75 @@ function serverCard(s, redraw, status) {
     card.append(lb, logs);
   }
   return card;
+}
+
+// which tool groups of which server are open ("server/group"), while Settings is open
+const openGroups = new Map();
+
+/** A dropdown of the tool policies for `name` (what it sets), showing `get()` ('mixed' when a
+ *  group's tools differ); `pick(p)` sets one. `sync()` shows the value again. */
+function policyButton(name, get, pick) {
+  const b = h(`<button class="policy-btn" aria-haspopup="menu" aria-expanded="false"><span class="pv"></span>${icon('chevDown', 14)}</button>`);
+  b.sync = () => {
+    const v = get();
+    b.dataset.p = v;
+    b.firstChild.textContent = t('policy_' + v);
+    b.setAttribute('aria-label', `${name}: ${t('policy_' + v)}`);
+  };
+  b.onclick = () => showMenu(b, ['ask', 'allow', 'deny'].map((p) => ({ label: t('policy_' + p), checked: p === get(), onClick: () => pick(p) })), { placement: 'bottom-end', width: 160 });
+  b.sync();
+  return b;
+}
+
+/** Server `s`'s tools in two folding groups (read-only, write/delete), each and the whole server set with one choice. */
+function toolPolicies(s) {
+  // what this card has set, ahead of the saved settings coming back
+  const pols = { ...(store.settings.tool_policies || {}) };
+  const ctls = [];
+  const set = async (tools, p, bulk) => {
+    if (bulk && groupPolicy(pols, s.name, tools) === p) return;
+    if (bulk && p === 'allow' && tools.some((x) => toolGroup(x) === 'write')
+      && !(await confirmDialog(t(tools.length === 1 ? 'policy_allow_confirm_one' : 'policy_allow_confirm', { n: tools.length, server: s.name }), { okLabel: t('policy_allow') }))) return;
+    // one patch of just these tools: the backend merges per tool, so an "always allow"
+    // given meanwhile from a prompt isn't overwritten
+    const patch = policyPatch(s.name, tools, p);
+    Object.assign(pols, patch);
+    save({ tool_policies: patch });
+    for (const c of ctls) c.sync();
+  };
+  const control = (name, tools, bulk) => {
+    const b = policyButton(name, () => (bulk ? groupPolicy(pols, s.name, tools) : toolPolicy(pols, s.name, tools[0])), (p) => set(tools, p, bulk));
+    ctls.push(b);
+    return b;
+  };
+  const box = h('<div class="tool-groups"></div>');
+  const groups = ['read', 'write'].map((g) => [g, s.tools.filter((x) => toolGroup(x) === g)]).filter(([, tools]) => tools.length);
+  if (groups.length > 1) {
+    const all = h(`<div class="tg-head"><span class="tg-name">${esc(t('tg_all'))} <span class="tg-n">${s.tools.length}</span></span></div>`);
+    all.appendChild(control(t('tg_all'), s.tools, true));
+    box.appendChild(all);
+  }
+  for (const [g, tools] of groups) {
+    const key = `${s.name}/${g}`;
+    const name = t('tg_' + g);
+    const open = openGroups.get(key) ?? (g === 'write' || s.tools.length <= 8);
+    const el = h(`<div class="tool-group" data-g="${g}"><div class="tg-head"><button class="tg-name" aria-expanded="${open}">${esc(name)} <span class="tg-n">${tools.length}</span>${icon('chevRight', 14)}</button></div><div class="tg-body${open ? '' : ' hidden'}"></div></div>`);
+    const toggle = el.querySelector('.tg-name');
+    const body = el.querySelector('.tg-body');
+    toggle.onclick = () => {
+      const now = body.classList.toggle('hidden') === false;
+      toggle.setAttribute('aria-expanded', String(now));
+      openGroups.set(key, now);
+    };
+    el.firstChild.appendChild(control(name, tools, true));
+    for (const tool of tools) {
+      const r = h(`<div class="tool-policy">${toolLabelHtml(tool)}</div>`);
+      r.appendChild(control(tool.title || tool.name, [tool], false));
+      body.appendChild(r);
+    }
+    box.appendChild(el);
+  }
+  return box;
 }
 
 function editConfig(status, redraw) {

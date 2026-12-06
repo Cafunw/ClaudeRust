@@ -37,6 +37,22 @@ export function acceleratorFromEvent(e, mac) {
   return [...mods, code.replace(/^(?:Key|Digit)/, '')].join('+');
 }
 
+/** The permission group of MCP tool `tool` (mcp_status): 'read' when it says it only reads, else
+ *  'write' (one that says nothing may change things). */
+export const toolGroup = (tool) => (tool.read_only && !tool.destructive ? 'read' : 'write');
+
+/** The policy (tool_policies) of tool `tool` of server `server`: 'ask' when none is set. */
+export const toolPolicy = (policies, server, tool) => (policies || {})[`${server}/${tool.name}`] || 'ask';
+
+/** The policy every tool of `tools` has, or 'mixed' when they differ. */
+export function groupPolicy(policies, server, tools) {
+  const all = new Set(tools.map((tool) => toolPolicy(policies, server, tool)));
+  return all.size === 1 ? [...all][0] : 'mixed';
+}
+
+/** The tool_policies patch that gives every tool of `tools` policy `p`, and nothing else. */
+export const policyPatch = (server, tools, p) => Object.fromEntries(tools.map((tool) => [`${server}/${tool.name}`, p]));
+
 /** What is wrong with the Claude Code found for the path field `want` ('' = detect it): null when
  *  it's there, else the i18n key of the sentence and its path. */
 export function cliProblem(want, info) {

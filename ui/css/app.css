@@ -874,10 +874,26 @@ input[type=checkbox]:disabled { opacity: .5; cursor: default; }
 .server .st.failed { background: var(--danger-soft); color: var(--danger); }
 .server .st.disabled, .server .st.starting, .server .st.reconnecting { background: var(--bg-2); color: var(--text-2); }
 .server .st.needs_auth { background: var(--accent-soft); color: var(--warn); }
-.server .tools-list { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
-.tool-policy { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 8px; font-size: 13px; }
-.tool-policy:hover { background: var(--bg-2); }
-.tool-policy .nm { font-family: var(--font-mono); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* a server's tools: two folding groups (read-only, write/delete), each with one dropdown for all of its tools */
+.server .tool-groups { margin-top: 8px; }
+.tg-head { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.tg-name { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13.5px; font-weight: 600; color: var(--text-0); text-align: left; border-radius: 6px; }
+.tg-n { color: var(--text-2); font-weight: 400; }
+.tg-name > svg { flex: none; color: var(--text-2); transition: transform .15s var(--ease); }
+.tg-name[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.tg-body { margin: 0 0 8px; border-radius: 10px; background: var(--row-hover); overflow: hidden; }
+/* a tool: its name, its description giving way first, its dropdown never wrapping under them */
+.tool-policy { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 4px 8px 4px 14px; font-size: 13px; }
+.tool-policy + .tool-policy { border-top: 1px solid var(--border); }
+.tool-policy:hover { background: var(--row-hover); }
+.tool-policy .nm { flex: 0 1 34%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.tool-policy .nm.titled { font-family: var(--font-ui); font-size: 13px; }
+/* a narrow card: no name column, the name keeps its width until the description is gone */
+@container (max-width: 560px) { .tool-policy .nm { flex-basis: auto; } }
+.tool-about { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.policy-btn { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 8px; font-size: 13px; color: var(--text-0); white-space: nowrap; }
+.policy-btn:hover, .policy-btn[aria-expanded="true"] { background: var(--row-hover); }
+.policy-btn > svg, .policy-btn[data-p="mixed"] { color: var(--text-2); }
 .logs { max-height: 180px; overflow: auto; background: var(--code-bg); border-radius: 8px; padding: 8px; font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; margin-top: 8px; color: var(--text-2); }
 
 /* command palette */
@@ -1701,17 +1717,6 @@ table.dv td.no, table.dv .sign, .gr-hit .no, .sc-src, .env-empty { color: var(--
 
 /* MCP: server and tool icons, tool titles and hints, the permission card's tool line, URL requests */
 .mcp-icon { flex: none; object-fit: contain; border-radius: 3px; }
-.tool-info { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-details.tool-info { display: block; }
-.tool-info > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; cursor: pointer; list-style: none; border-radius: 6px; }
-.tool-info > summary::-webkit-details-marker { display: none; }
-.tool-info > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tool-info > summary > svg { flex: none; color: var(--text-3); transition: transform .15s var(--ease); }
-.tool-info[open] > summary > svg { transform: rotate(180deg); }
-.tool-policy .tool-info .nm { flex: 0 1 auto; max-width: 100%; }
-.tool-policy .nm.titled { font-family: var(--font-ui); font-size: 13px; }
-.tool-desc { margin: 4px 0 2px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
-.tool-desc .mono { font-size: 11.5px; color: var(--text-1); }
 .tool-hint { flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; background: var(--bg-2); color: var(--text-2); font-weight: 500; }
 .tool-hint.danger { background: var(--danger-soft); color: var(--danger); }
 .perm-card .ptitle { flex-wrap: wrap; }
@@ -1743,8 +1748,6 @@ details.tool-info { display: block; }
 :root[data-theme="dark"] .cd-tile.t7 { background: #30343b; color: #c3c9d3; }
 @media (max-width: 560px) {
   .cd-list .server .head > .grow { flex-basis: calc(100% - 44px); }
-  .tool-policy { flex-wrap: wrap; }
-  .tool-policy .tool-info { flex-basis: 100%; }
 }
 /* a web citation's card (ui/js/cite_card.js) */
 .cite-card {

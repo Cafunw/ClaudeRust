@@ -10,14 +10,12 @@ import { setLanguage } from '../js/i18n.js';
 const add = { name: 'add', title: 'Add numbers', description: 'Adds <two> numbers', read_only: true, destructive: false, icons: [] };
 const wipe = { name: 'delete_all', title: null, description: '', read_only: false, destructive: true, icons: [] };
 
-test('a tool row shows its title, its hints, and its description and own name on demand', () => {
+test('a tool row shows its title and its description on one line, with all of them and its own name in tooltips', () => {
   setLanguage('en');
-  const row = toolLabelHtml(add);
-  assert.match(row, /^<details class="tool-info"><summary title="Adds &lt;two&gt; numbers">/);
-  assert.match(row, /<span class="nm titled">Add numbers<\/span><span class="tool-hint">Read-only<\/span>/);
-  assert.match(row, /<div class="tool-desc small muted"><span class="mono">add<\/span> Adds &lt;two&gt; numbers<\/div>/);
-  // no title and no description: just the name and its hint, nothing to open
-  assert.equal(toolLabelHtml(wipe), '<div class="tool-info"><span class="nm">delete_all</span><span class="tool-hint danger">Destructive</span></div>');
+  // (its group already says it only reads)
+  assert.equal(toolLabelHtml(add), '<span class="nm titled" title="Add numbers · add">Add numbers</span><span class="tool-about" title="Adds &lt;two&gt; numbers">Adds &lt;two&gt; numbers</span>');
+  // no title and no description: just the name and its hint
+  assert.equal(toolLabelHtml(wipe), '<span class="nm" title="delete_all">delete_all</span><span class="tool-hint danger">Destructive</span>');
   assert.equal(toolHintsHtml({ name: 'x' }), '');
   setLanguage('tr');
   assert.equal(toolHintsHtml(wipe), '<span class="tool-hint danger">Veri silebilir</span>');

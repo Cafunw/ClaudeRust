@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startMock, TITLE, ARTIFACT_ERROR } from './mock_api.mjs';
+import { startMock, TITLE, ARTIFACT_ERROR, ECHO_TOOL } from './mock_api.mjs';
 import { contrast } from './contrast.mjs';
 import { attach, cannotRun, CDP, connect, PRELUDE, sleep } from './cdp.mjs';
 
@@ -289,6 +289,81 @@ test('Settings opens and shows its sections', { skip, timeout: 60000 }, async ()
   await waitFor('the MCP server', `document.querySelector('.settings-body').innerText.includes('e2e')`);
   await ev(`__e2e.key('Escape', { code: 'Escape' })`);
   await waitFor('Settings to close', `!document.querySelector('.modal-scrim')`);
+});
+
+test('a server\'s tools are in a read-only and a write/delete group, each set with one choice', { skip, timeout: 60000 }, async () => {
+  const ro = { readOnlyHint: true };
+  mock.mcpTools = [
+    ECHO_TOOL,
+    { name: 'list_notes', description: 'List the notes', inputSchema: { type: 'object' }, annotations: ro },
+    { name: 'read_note', title: 'Read a note', description: 'Read one note', inputSchema: { type: 'object' }, annotations: ro },
+    { name: 'delete_note', description: 'Delete a note', inputSchema: { type: 'object' }, annotations: { destructiveHint: true } },
+  ];
+  const config = (servers) => `__e2e.invoke('mcp_save_config', { config: ${JSON.stringify(JSON.stringify({ mcpServers: servers }))} })`;
+  const e2e = { url: `${mock.url}/mcp` };
+  try {
+    // (what an earlier run left: through the app, so its copy of the settings has it too)
+    await ev(`__e2e.emit('save-settings', { tool_policies: ${JSON.stringify(Object.fromEntries(mock.mcpTools.map((x) => [`e2eperm/${x.name}`, 'ask'])))} })`);
+    await waitFor('the policies reset', `__e2e.store.settings.tool_policies['e2eperm/delete_note'] === 'ask'`);
+    const status = await ev(config({ e2e, e2eperm: e2e }));
+    assert.equal(status.servers.find((s) => s.name === 'e2eperm')?.tools.length, 4, JSON.stringify(status.servers));
+    await ev(`__e2e.emit('open-settings', 'developer')`);
+    const card = `[...document.querySelectorAll('.settings-body .server')].find((c) => c.querySelector('.head .ellipsis').textContent === 'e2eperm')`;
+    await waitFor('the server card', `!!${card}?.querySelector('.tool-groups')`);
+    assert.deepEqual(await ev(`[...${card}.querySelectorAll('.tool-group')].map((g) => [g.dataset.g, g.querySelector('.tg-n').textContent, [...g.querySelectorAll('.tool-policy .nm')].map((n) => n.textContent), g.querySelector('.tg-name').getAttribute('aria-expanded')])`),
+      [['read', '2', ['list_notes', 'Read a note'], 'true'], ['write', '2', ['echo', 'delete_note'], 'true']], 'a tool that says nothing about itself can write');
+    const values = (g) => ev(`[...${card}.querySelectorAll('.tool-group[data-g=${g}] .tool-policy .policy-btn')].map((b) => b.dataset.p)`);
+    const groupBtn = (g) => `${card}.querySelector('.tool-group[data-g=${g}] .tg-head .policy-btn')`;
+    const serverBtn = `${card}.querySelector('.tool-groups > .tg-head .policy-btn')`;
+    const pick = async (btn, p) => {
+      await ev(`${btn}.click()`);
+      await waitFor('the menu', `!!document.querySelector('.popover [role=menuitemradio]')`);
+      await ev(`[...document.querySelectorAll('.popover [role=menuitemradio]')].find((b) => b.textContent.trim() === __e2e.t('policy_${p}')).click()`);
+    };
+    const saved = (want) => waitFor(`the saved policies ${JSON.stringify(want)}`, `__e2e.invoke('get_settings').then((s) => ${JSON.stringify(want)}.every(([k, v]) => (s.tool_policies['e2eperm/' + k] || 'ask') === v))`);
+    const dialogs = `document.querySelectorAll('.modal-scrim').length`;
+
+    // a closed group folds away, and its control still sets it
+    await ev(`${card}.querySelector('.tool-group[data-g=read] .tg-name').click()`);
+    assert.deepEqual(await ev(`[${card}.querySelector('.tool-group[data-g=read] .tg-name').getAttribute('aria-expanded'), ${card}.querySelector('.tool-group[data-g=read] .tg-body').offsetHeight]`), ['false', 0]);
+
+    await pick(groupBtn('write'), 'deny');
+    assert.deepEqual([await values('write'), await values('read')], [['deny', 'deny'], ['ask', 'ask']], 'every row of the group at once, no other');
+    assert.deepEqual(await ev(`[${groupBtn('write')}.dataset.p, ${serverBtn}.dataset.p]`), ['deny', 'mixed']);
+    assert.equal(await ev(`${serverBtn}.textContent.trim()`), await ev(`__e2e.t('policy_mixed')`));
+    await saved([['echo', 'deny'], ['delete_note', 'deny'], ['list_notes', 'ask'], ['read_note', 'ask']]);
+
+    // "allow" for the write/delete group asks once, saying how many; cancelled, nothing changes
+    await pick(groupBtn('write'), 'allow');
+    await waitFor('the confirmation', `${dialogs} === 2`);
+    assert.equal(await ev(`[...document.querySelectorAll('.modal-scrim')].at(-1).querySelector('.modal-body').innerText.trim()`), await ev(`__e2e.t('policy_allow_confirm', { n: 2, server: 'e2eperm' })`));
+    await ev(`[...document.querySelectorAll('.modal-scrim')].at(-1).querySelector('.modal-foot .btn:not(.danger)').click()`);
+    await waitFor('the confirmation to close', `${dialogs} === 1`);
+    assert.deepEqual(await values('write'), ['deny', 'deny']);
+    await pick(groupBtn('write'), 'allow');
+    await waitFor('the confirmation', `${dialogs} === 2`);
+    await ev(`[...document.querySelectorAll('.modal-scrim')].at(-1).querySelector('.modal-foot .btn.danger').click()`);
+    await waitFor('the write rows allowed', `${card}.querySelector('.tool-group[data-g=write] .tg-head .policy-btn').dataset.p === 'allow'`);
+    assert.deepEqual(await values('write'), ['allow', 'allow']);
+    await saved([['echo', 'allow'], ['delete_note', 'allow'], ['list_notes', 'ask']]);
+
+    // the read-only group and one row ask nothing
+    await pick(groupBtn('read'), 'allow');
+    assert.deepEqual([await ev(dialogs), await values('read'), await ev(`${serverBtn}.dataset.p`)], [1, ['allow', 'allow'], 'allow']);
+    await pick(`${card}.querySelector('.tool-group[data-g=write] .tool-policy .policy-btn')`, 'deny');
+    assert.deepEqual([await ev(dialogs), await values('write'), await ev(`${groupBtn('write')}.dataset.p`)], [1, ['deny', 'allow'], 'mixed']);
+    await saved([['echo', 'deny'], ['delete_note', 'allow'], ['list_notes', 'allow'], ['read_note', 'allow']]);
+
+    // the whole server at once
+    await pick(serverBtn, 'ask');
+    assert.deepEqual([await values('read'), await values('write')], [['ask', 'ask'], ['ask', 'ask']]);
+    await saved([['echo', 'ask'], ['delete_note', 'ask'], ['list_notes', 'ask'], ['read_note', 'ask']]);
+    await ev(`__e2e.key('Escape', { code: 'Escape' })`);
+    await waitFor('Settings to close', `!document.querySelector('.modal-scrim')`);
+  } finally {
+    mock.mcpTools = [ECHO_TOOL];
+    await ev(config({ e2e }));
+  }
 });
 
 test('the sidebar search finds the conversation', { skip, timeout: 60000 }, async () => {

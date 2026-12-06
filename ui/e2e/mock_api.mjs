@@ -69,7 +69,7 @@ function mcp(body, res, mock) {
   if (body.id === undefined || body.id === null) { res.writeHead(202).end(); return; }
   let result = {};
   if (body.method === 'initialize') result = { protocolVersion: body.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'e2e', version: '1' } };
-  else if (body.method === 'tools/list') result = { tools: [{ name: 'echo', description: 'Echo the text back', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] };
+  else if (body.method === 'tools/list') result = { tools: mock.mcpTools };
   else if (body.method === 'tools/call') {
     mock.mcpCalls.push(body.params);
     result = { content: [{ type: 'text', text: String((body.params.arguments || {}).text ?? '') }] };
@@ -191,11 +191,13 @@ async function stream(res, body, mock) {
   res.end();
 }
 
+export const ECHO_TOOL = { name: 'echo', description: 'Echo the text back', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } };
+
 /** Start the mock on a free port. `requests` gets the body of every
  *  streaming Messages request and `suggestions` of every request for a suggested next message; set `cwd` for
- *  the Write tool's folder, and `noTitles` to refuse title requests. */
+ *  the Write tool's folder, `noTitles` to refuse title requests, and `mcpTools` for the MCP server's tools. */
 export async function startMock() {
-  const mock = { url: '', requests: [], suggestions: [], mcpCalls: [], aborted: 0, rejected: 0, cwd: null, noTitles: false, close: null };
+  const mock = { url: '', requests: [], suggestions: [], mcpCalls: [], mcpTools: [ECHO_TOOL], aborted: 0, rejected: 0, cwd: null, noTitles: false, close: null };
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
