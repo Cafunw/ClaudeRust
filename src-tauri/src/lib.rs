@@ -68,6 +68,7 @@ pub mod shells;
 pub mod sidebar_cmds;
 pub mod skills;
 pub mod state;
+pub mod steer;
 pub mod style_gen;
 pub mod subagent;
 pub mod symbols;
@@ -584,6 +585,7 @@ pub fn run() {
             commands::claude_code_info,
             commands::shells_list,
             commands::fork_conversation,
+            commands::steer_message,
             commands::open_in_editor,
             commands::context_breakdown,
             commands::git_log,

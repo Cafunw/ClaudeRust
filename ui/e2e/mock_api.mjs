@@ -3,6 +3,9 @@
 // lets the test see what the app sent).
 //
 // Streaming Messages requests are answered by the last user message:
+//   "slow steps ..."              -> 20 words at 100 ms each and a read of <cwd>/a.txt (Code sessions), then a step
+//                                    that says what the person sent beside the read's result ("Next step saw: …")
+//   "slow short ..."              -> 20 words at 100 ms each
 //   "slow ..."                    -> 400 words at 50 ms each (to test Stop)
 //   "long ..."                    -> about 1,500 words of markdown at 10 ms a word (streaming cost)
 //   "think ..."                   -> streamed thinking, then a short answer
@@ -113,7 +116,16 @@ async function stream(res, body, mock) {
   const prompt = askedAt < 0 ? '' : userText(body.messages[askedAt].content);
   const rounds = body.messages.slice(askedAt + 1).filter((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result')).length;
   const steps = /^steps\b/i.test(prompt) && mock.cwd;
-  if (steps && rounds < (/\bmore\b/i.test(prompt) ? 2 : 1)) {
+  // the person's last message that isn't a tool's result (what they sent beside one is in the same message)
+  const lastAsk = body.messages.findLast((m) => m.role === 'user' && !(Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result')));
+  const slowSteps = lastAsk && /^slow steps\b/i.test(userText(lastAsk.content)) && mock.cwd;
+  if (slowSteps && !result) {
+    await text(Array.from({ length: 20 }, (_, i) => `s${i} `), 100);
+    tool(`toolu_slow_${n}`, 'Read', { file_path: path.join(mock.cwd, 'a.txt') });
+    stop = 'tool_use';
+  } else if (slowSteps) await text([`Next step saw: ${userText(last.content) || 'nothing'}.`], 30);
+  else if (/^slow short\b/i.test(asked)) await text(Array.from({ length: 20 }, (_, i) => `w${i} `), 100);
+  else if (steps && rounds < (/\bmore\b/i.test(prompt) ? 2 : 1)) {
     if (rounds === 0) {
       send({ type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '' } });
       for (const p of 'I should read both notes before I answer. '.repeat(4).split(/(?<= )/)) {

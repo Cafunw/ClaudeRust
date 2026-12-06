@@ -580,6 +580,41 @@ struct TurnState {
     cost_before: f64,
 }
 
+/// The answer to stored message `msg_id`, before anything of it came (`cost_before`: the CLI's running total).
+fn turn_after(st: &AppState, msg_id: &str, cost_before: f64) -> AppResult<TurnState> {
+    let upto = st.db.path_to(msg_id)?;
+    let from = upto.iter().rposition(|m| m.role == "user" && !render::is_tool_result_msg(m)).unwrap_or(0);
+    Ok(TurnState {
+        rows: vec![],
+        current: None,
+        streaming: None,
+        thinking: Default::default(),
+        first_id: None,
+        siblings: json!({"index": 0, "count": 1, "ids": []}),
+        tracker: view::tracker_for(&upto[..from]),
+        last_emit: Instant::now() - Duration::from_secs(1),
+        cost_before,
+    })
+}
+
+/// The blocks of the person's messages in `path[from..]` that nothing answered, the next one following at once
+/// (a fork made while a turn answered them: its CLI session never got them), for the message that ends `path`.
+fn unanswered(path: &[Message], from: usize) -> Vec<Value> {
+    let ask = |m: &Message| m.role == "user" && !render::is_tool_result_msg(m);
+    (from..path.len().saturating_sub(1))
+        .filter(|&j| ask(&path[j]) && ask(&path[j + 1]))
+        .flat_map(|j| path[j].content.as_array().cloned().unwrap_or_default())
+        .filter(|b| !is_reminder(b))
+        .collect()
+}
+
+/// What the CLI reads for a message sent to its running turn: it takes it at its next step, or starts a turn for
+/// it once the turn ends, and says so by its id (`command_lifecycle`).
+fn steer_line(m: &Message) -> Value {
+    let blocks: Vec<Value> = m.content.as_array().into_iter().flatten().filter(|b| !is_reminder(b)).cloned().collect();
+    json!({"type": "user", "message": {"role": "user", "content": blocks}, "parent_tool_use_id": null, "session_id": "", "uuid": m.id, "origin": {"kind": "human"}})
+}
+
 impl TurnState {
     fn display_rows(&self) -> Vec<Message> {
         let mut rows = self.rows.clone();
@@ -1479,6 +1514,8 @@ pub enum Cmd {
     StopTask(String),
     /// A user message, already stored, for the CLI while a workflow runs.
     Say(String),
+    /// Messages wait for the running turn (steer.rs): written to the CLI now.
+    Steer,
     /// The person's Stop while workflows run: it ends the busy turn and spares
     /// them, as Claude Code does where each task has its own Stop.
     StopTurn,
@@ -1891,7 +1928,12 @@ async fn run_once<R: Runtime>(
     let (files, file_keys) = unsent_files(project_files, held);
     // A person typed it: the CLI then honours what only a person may type, such as the "ultracode"
     // keyword. Not over a replayed conversation, whose earlier words aren't this message's.
-    let message = if continuing { continue_request(&user.content) } else { user.content.clone() };
+    let mut message = if continuing { continue_request(&user.content) } else { user.content.clone() };
+    if !with_history && !continuing {
+        if let (Some(i), Some(m)) = (prev_at, message.as_array_mut()) {
+            m.splice(0..0, unanswered(&path, i + 1));
+        }
+    }
     // nor a started session's brief or a delivery of notes (sessions.rs): no person typed those
     let human = !chat && !with_history && !continuing && user.meta["session_note"].is_null();
     let first_line = first_input_line(&message, files, &history, human);
@@ -1947,6 +1989,10 @@ async fn run_once<R: Runtime>(
     let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<Cmd>();
     st.cc_ctl.lock().insert(conv_id.to_string(), Ctl { tx: ctl_tx, waiting: false, spare: false });
     let _ctl = CtlGuard { st: st.clone(), conv_id: conv_id.to_string() };
+    // messages sent to this turn (steer.rs): once its CLI says it reports on them (`msg_lifecycle_v1`), not to
+    // the app's own compaction; `steer.held`: written to the CLI, not started on yet
+    let compacting = user.meta["auto_compact"] == true;
+    let mut steer = crate::steer::open(app, conv_id, Some(if compacting { "busy" } else { "cli_old" }));
     let mut servers: Vec<&str> = sdk_tools.tools.iter().map(|(s, ..)| s.as_str()).collect();
     servers.sort_unstable();
     servers.dedup();
@@ -2093,19 +2139,7 @@ async fn run_once<R: Runtime>(
                     tip = Some(t.id.clone());
                 }
                 let msg = st.db.msg_get(&mid)?;
-                let upto = st.db.path_to(&mid)?;
-                let from = upto.iter().rposition(|m| m.role == "user" && !render::is_tool_result_msg(m)).unwrap_or(0);
-                ts = TurnState {
-                    rows: vec![],
-                    current: None,
-                    streaming: None,
-                    thinking: Default::default(),
-                    first_id: None,
-                    siblings: json!({"index": 0, "count": 1, "ids": []}),
-                    tracker: view::tracker_for(&upto[..from]),
-                    last_emit: Instant::now() - Duration::from_secs(1),
-                    cost_before: result.as_ref().and_then(|r| r["total_cost_usd"].as_f64()).unwrap_or(ts.cost_before),
-                };
+                ts = turn_after(st, &mid, result.as_ref().and_then(|r| r["total_cost_usd"].as_f64()).unwrap_or(ts.cost_before))?;
                 parent = mid;
                 let blocks: Vec<Value> = msg.content.as_array().cloned().unwrap_or_default().into_iter().filter(|b| !is_reminder(b)).collect();
                 let mut line = json!({"type": "user", "message": {"role": "user", "content": blocks}, "parent_tool_use_id": null, "session_id": ""});
@@ -2170,6 +2204,18 @@ async fn run_once<R: Runtime>(
                             deliver_say!();
                             sync_waiting!();
                         }
+                        // (a CLI whose input closed takes none: they go back to the composer when the turn ends)
+                        Cmd::Steer if stdin.is_some() && !interrupted => {
+                            for m in crate::steer::take(conv_id) {
+                                write_line(&mut stdin, &steer_line(&m)).await;
+                                steer.held.push(m);
+                            }
+                            // between turns: the CLI starts one for it now
+                            if idle {
+                                result_at = None;
+                            }
+                        }
+                        Cmd::Steer => {}
                         // the turn may have ended meanwhile: then there is nothing left to stop
                         Cmd::StopTurn if !idle && !turn_stopped => {
                             turn_stopped = true;
@@ -2217,6 +2263,9 @@ async fn run_once<R: Runtime>(
                         }
                         if let Some((name, n)) = fast_mode_event(conv_id, &ev).filter(|_| fast_asked) {
                             let _ = app.emit(name, n);
+                        }
+                        if !compacting && ev["capabilities"].as_array().is_some_and(|c| c.iter().any(|x| x == "msg_lifecycle_v1")) {
+                            crate::steer::set_why_not(conv_id, None);
                         }
                     }
                     let sub = ev["subtype"].as_str().unwrap_or("");
@@ -2452,17 +2501,40 @@ async fn run_once<R: Runtime>(
                         let _ = app.emit("ultracode-unavailable", json!({"conversation_id": conv_id}));
                     }
                 }
+                // the CLI started on a message sent to the turn: stored where it took it (after the step it ran, or
+                // after the turn that ended), and what comes is the answer to it
+                "command_lifecycle" if ev["state"] == "started" => {
+                    let Some(i) = steer.held.iter().position(|m| ev["command_uuid"] == m.id.as_str()) else { continue };
+                    let m = steer.held.remove(i);
+                    settle_rows(st, conv_id, &mut ts, &result, None, std::mem::take(&mut turn_stopped), None, None)?;
+                    if let Some(t) = ts.rows.iter().rev().find(|r| r.meta["cc_uuid"].is_string()) {
+                        tip = Some(t.id.clone());
+                    }
+                    let stored = crate::steer::store(st, conv_id, m, &parent)?;
+                    ts = turn_after(st, &stored.id, result.as_ref().and_then(|r| r["total_cost_usd"].as_f64()).unwrap_or(ts.cost_before))?;
+                    parent = stored.id.clone();
+                    (result, result_at, report_due, delivered) = (None, None, false, true);
+                    crate::steer::taken(app, conv_id, &stored.id);
+                    crate::turnstream::end(conv_id);
+                    emit_conv_updated(app, conv_id);
+                }
                 "result" => {
                     result = Some(ev.clone());
                     idle = true;
                     // the spending limit ends the turn, workflows or not
                     let over_budget = ev["subtype"].as_str().is_some_and(|t| t.contains("budget"));
-                    if !over_budget && bg.is_empty() && !report_due && pending_say.is_empty() && ev["is_error"] != true {
+                    let failed = ev["is_error"] == true;
+                    if !over_budget && bg.is_empty() && !report_due && pending_say.is_empty() && !failed && steer.held.is_empty() && crate::steer::end_unless_waiting(conv_id) {
                         result_at = Some(Instant::now());
                         clean = true;
                         break;
                     }
-                    if interrupted || over_budget || (bg.is_empty() && !report_due) {
+                    // a message sent to the turn that it didn't take: the CLI starts a turn for it (one it holds, or
+                    // one written now), which is read too; after a failure it goes back to the composer instead
+                    let held = !steer.held.is_empty() && ev["queued_turn_count"].as_u64().is_some_and(|n| n > 0);
+                    if !interrupted && !over_budget && !failed && (held || crate::steer::waiting(conv_id)) {
+                        result_at = None;
+                    } else if interrupted || over_budget || (bg.is_empty() && !report_due) {
                         result_at = Some(Instant::now());
                         result_grace = Duration::from_secs(3);
                         // closing stdin lets the CLI exit
@@ -2506,9 +2578,12 @@ async fn run_once<R: Runtime>(
     // Let the CLI exit on its own, then stop it and everything it started (what it last wrote, why it
     // exited or a lost session, is read before it's looked at). One that ended its turn cleanly is kept or
     // ends beside the next turn, as does a stopped one; an incognito chat's is gone before its sweep can run.
-    if events.is_err() || replay_cut || !(interrupted || clean) || (clean && conv.incognito) {
+    // A CLI that holds a message sent to the turn that it never started on would start a turn for it by itself:
+    // it ends now (the message goes back to the composer).
+    let steer_left = !steer.held.is_empty();
+    if events.is_err() || replay_cut || steer_left || !(interrupted || clean) || (clean && conv.incognito) {
         if let Some(p) = proc.take() {
-            p.stop(events.is_err() || replay_cut).await;
+            p.stop(events.is_err() || replay_cut || steer_left).await;
         }
     }
     events?;
@@ -3710,6 +3785,41 @@ mod tests {
         assert!(content[2]["text"].as_str().unwrap().starts_with("<earlier_conversation>\nUser: When is the launch?\n</earlier_conversation>"));
         assert_eq!((content[3]["text"].as_str(), line["origin"]["kind"].as_str()), (Some("And the venue?"), Some("human")));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_message_sent_mid_turn_goes_to_the_cli_with_its_own_id_and_as_typed_by_a_person() {
+        let m = Message {
+            id: "0b6c1f0e-5d1a-4c3b-9e2f-7a8b9c0d1e2f".into(),
+            conversation_id: "c".into(),
+            parent_id: None,
+            role: "user".into(),
+            content: json!([{"type": "text", "text": "use the other file"}, {"type": "text", "text": "<system-reminder>plan mode</system-reminder>"}]),
+            meta: json!({"typed": "use the other file"}),
+            created_at: 0,
+        };
+        // the CLI says by this id when it takes it (`command_lifecycle`); the app's reminders aren't the CLI's
+        assert_eq!(
+            steer_line(&m),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "use the other file"}]}, "parent_tool_use_id": null, "session_id": "",
+                "uuid": "0b6c1f0e-5d1a-4c3b-9e2f-7a8b9c0d1e2f", "origin": {"kind": "human"}})
+        );
+    }
+
+    #[test]
+    fn a_fork_made_while_a_turn_ran_gives_its_cli_the_message_that_turn_answered() {
+        let m = |role: &str, text: &str, meta: Value| Message { id: new_id(), conversation_id: "c".into(), parent_id: None, role: role.into(), content: json!([{"type": "text", "text": text}]), meta, created_at: 0 };
+        let held = m("assistant", "an answer", json!({"cc_uuid": "u1"}));
+        // the fork: the person's message whose answer was still coming, then the new one
+        let path = [m("user", "first", json!({})), held.clone(), m("user", "second", json!({})), m("user", "new", json!({}))];
+        assert_eq!(unanswered(&path, 2), vec![json!({"type": "text", "text": "second"})]);
+        // answered (or failed: an error row follows it) or nothing in between: nothing goes along
+        let failed = [m("user", "first", json!({})), held.clone(), m("user", "flagged", json!({})), m("assistant", "", json!({"error": {}})), m("user", "new", json!({}))];
+        assert!(unanswered(&failed, 2).is_empty());
+        assert!(unanswered(&[m("user", "first", json!({})), held, m("user", "new", json!({}))], 2).is_empty());
+        // tool results are the CLI's own
+        let tools = [m("assistant", "", json!({"cc_uuid": "u2"})), m("user", "", json!({"tool_results": true})), m("user", "taken mid-turn", json!({}))];
+        assert!(unanswered(&tools, 1).is_empty());
     }
 
     #[test]

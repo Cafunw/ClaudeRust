@@ -588,83 +588,9 @@ async fn send_into<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv: &cr
     // watch auto-fix, a double press) can't slip in between the check and
     // the start of the turn
     let slot = engine::RunSlot::reserve(st, &conv.id, "Claude is still responding. Stop the response or wait for it to finish.")?;
-    // attachments are only used up once the message is stored
-    let atts: Vec<attachments::Attachment> = {
-        let staged = st.staged.lock();
-        req.attachment_ids
-            .iter()
-            .map(|id| staged.get(id).cloned().ok_or_else(attachment_gone))
-            .collect::<AppResult<_>>()?
-    };
-    if req.text.trim().is_empty() && atts.is_empty() {
-        return Err(message_empty());
-    }
-    attachments::check_message(&atts, &conv.model)?;
-    let mut content: Vec<Value> = atts.iter().map(attachments::to_block).collect();
-    if !req.text.trim().is_empty() {
-        content.push(json!({"type": "text", "text": req.text}));
-    }
-    // Hooks (built-in agent): SessionStart on the first message, then
-    // UserPromptSubmit, which can add context or block the message.
-    if conv.kind == "code" && conv.options["engine"] != crate::claudecode::ENGINE {
-        if let Some(cwd) = &conv.cwd {
-            let root = std::path::PathBuf::from(cwd);
-            let hooks = engine::hook_config(st, &root);
-            if let Some((r, hash, cmds)) = &hooks.untrusted {
-                let _ = app.emit("hooks-untrusted", json!({"conversation_id": conv.id, "root": r, "hash": hash, "commands": cmds}));
-            }
-            let mut extra: Vec<String> = vec![];
-            if conv.current_leaf.is_none() {
-                let o = crate::hooks::run(&hooks, "SessionStart", "", json!({"session_id": conv.id, "source": "startup"}), &root).await;
-                extra.extend(o.context);
-            }
-            let o = crate::hooks::run(&hooks, "UserPromptSubmit", "", json!({"session_id": conv.id, "prompt": req.text}), &root).await;
-            if let Some(reason) = o.block {
-                return Err(AppError::coded("hook_blocked", json!({"reason": reason}), format!("A UserPromptSubmit hook blocked this message: {reason}")));
-            }
-            extra.extend(o.context);
-            for c in extra {
-                content.push(json!({"type": "text", "text": format!("<system-reminder>{c}</system-reminder>")}));
-            }
-        }
-    }
-    // @https://… mentions: fetch the page (any conversation using the API
-    // engines; the Claude Code CLI fetches by itself).
-    if conv.options["engine"] != crate::claudecode::ENGINE {
-        for u in crate::filesearch::url_mentions(&req.text) {
-            if slot.cancelled() {
-                return Err(AppError::Cancelled);
-            }
-            if let Some(b) = crate::filesearch::fetch_url_block(&u).await {
-                content.push(b);
-            }
-        }
-    }
+    let (content, atts, plan) = message_content(app, st, conv, req, &|| slot.cancelled()).await?;
     if slot.cancelled() {
         return Err(AppError::Cancelled);
-    }
-    // Pick up edits to CLAUDE.md / AGENTS.md since the session started.
-    if conv.kind == "code" && conv.options["engine"] != crate::claudecode::ENGINE {
-        if let Some(cwd) = &conv.cwd {
-            let mem = crate::memory::load(std::path::Path::new(cwd));
-            if conv.options["memory"].as_str() != Some(mem.as_str()) {
-                engine::update_conv_options(st, &conv.id, |o| o["memory"] = json!(mem));
-            }
-        }
-    }
-    if conv.kind == "code" && conv.options["engine"] != crate::claudecode::ENGINE && req.text.contains('@') {
-        if let Some(cwd) = &conv.cwd {
-            let session = st.code_session(&conv.id, cwd);
-            // mentioned files (up to 256 KB each) and folder listings are read
-            let text = req.text.clone();
-            content.extend(blocking(move || Ok(crate::filesearch::expand(&text, &session))).await?);
-        }
-    }
-    let plan = conv.kind == "code"
-        && conv.options["permission_mode"] == "plan"
-        && conv.options["engine"] != crate::claudecode::ENGINE;
-    if plan {
-        content.push(json!({"type": "text", "text": crate::prompts::PLAN_MODE_REMINDER}));
     }
     // re-read: the conversation may have changed while hooks / fetches ran
     // (a /compact summary arriving, the leaf moving)
@@ -674,6 +600,7 @@ async fn send_into<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv: &cr
     } else {
         conv.current_leaf.clone()
     };
+    let mut content = content;
     let mut meta = json!({
         "attachments": atts.iter().map(attachments::display_meta).collect::<Vec<_>>(),
         "plan_mode": plan,
@@ -731,6 +658,140 @@ async fn send_into<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, conv: &cr
     }
     engine::start_reserved(app, slot, &msg.id);
     Ok(json!({"conversation_id": conv.id, "message_id": msg.id}))
+}
+
+/// The content of the row for the person's message `req` in `conv`: its attachments, its text, and what the
+/// built-in agent adds to it (hooks' context, fetched links, mentioned files, plan mode's reminder); its
+/// attachments (still staged), and whether plan mode was on. A UserPromptSubmit hook can refuse it.
+async fn message_content<R: Runtime>(
+    app: &AppHandle<R>,
+    st: &Arc<AppState>,
+    conv: &crate::db::Conversation,
+    req: &SendReq,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> AppResult<(Vec<Value>, Vec<attachments::Attachment>, bool)> {
+    // attachments are only used up once the message is stored
+    let atts: Vec<attachments::Attachment> = {
+        let staged = st.staged.lock();
+        req.attachment_ids
+            .iter()
+            .map(|id| staged.get(id).cloned().ok_or_else(attachment_gone))
+            .collect::<AppResult<_>>()?
+    };
+    if req.text.trim().is_empty() && atts.is_empty() {
+        return Err(message_empty());
+    }
+    attachments::check_message(&atts, &conv.model)?;
+    let mut content: Vec<Value> = atts.iter().map(attachments::to_block).collect();
+    if !req.text.trim().is_empty() {
+        content.push(json!({"type": "text", "text": req.text}));
+    }
+    // Hooks (built-in agent): SessionStart on the first message, then
+    // UserPromptSubmit, which can add context or block the message.
+    if conv.kind == "code" && conv.options["engine"] != crate::claudecode::ENGINE {
+        if let Some(cwd) = &conv.cwd {
+            let root = std::path::PathBuf::from(cwd);
+            let hooks = engine::hook_config(st, &root);
+            if let Some((r, hash, cmds)) = &hooks.untrusted {
+                let _ = app.emit("hooks-untrusted", json!({"conversation_id": conv.id, "root": r, "hash": hash, "commands": cmds}));
+            }
+            let mut extra: Vec<String> = vec![];
+            if conv.current_leaf.is_none() {
+                let o = crate::hooks::run(&hooks, "SessionStart", "", json!({"session_id": conv.id, "source": "startup"}), &root).await;
+                extra.extend(o.context);
+            }
+            let o = crate::hooks::run(&hooks, "UserPromptSubmit", "", json!({"session_id": conv.id, "prompt": req.text}), &root).await;
+            if let Some(reason) = o.block {
+                return Err(AppError::coded("hook_blocked", json!({"reason": reason}), format!("A UserPromptSubmit hook blocked this message: {reason}")));
+            }
+            extra.extend(o.context);
+            for c in extra {
+                content.push(json!({"type": "text", "text": format!("<system-reminder>{c}</system-reminder>")}));
+            }
+        }
+    }
+    // @https://… mentions: fetch the page (any conversation using the API
+    // engines; the Claude Code CLI fetches by itself).
+    if conv.options["engine"] != crate::claudecode::ENGINE {
+        for u in crate::filesearch::url_mentions(&req.text) {
+            if cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            if let Some(b) = crate::filesearch::fetch_url_block(&u).await {
+                content.push(b);
+            }
+        }
+    }
+    if cancelled() {
+        return Err(AppError::Cancelled);
+    }
+    // Pick up edits to CLAUDE.md / AGENTS.md since the session started.
+    if conv.kind == "code" && conv.options["engine"] != crate::claudecode::ENGINE {
+        if let Some(cwd) = &conv.cwd {
+            let mem = crate::memory::load(std::path::Path::new(cwd));
+            if conv.options["memory"].as_str() != Some(mem.as_str()) {
+                engine::update_conv_options(st, &conv.id, |o| o["memory"] = json!(mem));
+            }
+        }
+    }
+    if conv.kind == "code" && conv.options["engine"] != crate::claudecode::ENGINE && req.text.contains('@') {
+        if let Some(cwd) = &conv.cwd {
+            let session = st.code_session(&conv.id, cwd);
+            // mentioned files (up to 256 KB each) and folder listings are read
+            let text = req.text.clone();
+            content.extend(blocking(move || Ok(crate::filesearch::expand(&text, &session))).await?);
+        }
+    }
+    let plan = conv.kind == "code"
+        && conv.options["permission_mode"] == "plan"
+        && conv.options["engine"] != crate::claudecode::ENGINE;
+    if plan {
+        content.push(json!({"type": "text", "text": crate::prompts::PLAN_MODE_REMINDER}));
+    }
+    Ok((content, atts, plan))
+}
+
+/// A message for the turn running in `req.conversation_id` (Enter in the composer while Claude works, steer.rs):
+/// the turn takes it at its next step, or as its next turn. `steer_unavailable` (its `reason`: "prompt" while a
+/// permission prompt or a question waits, "attachment" for attachments the account's CLI can't take mid-turn,
+/// "cli_old", "busy", "idle") when it can't now: the composer queues it then.
+#[tauri::command]
+pub async fn steer_message(app: AppHandle, state: St<'_>, req: SendReq) -> AppResult<Value> {
+    steer_into(&app, state.inner(), &req).await
+}
+
+pub async fn steer_into<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, req: &SendReq) -> AppResult<Value> {
+    let unavailable = |reason: &str| AppError::coded("steer_unavailable", json!({"reason": reason}), "Claude can't take this message now; it waits in the queue.");
+    let conv = st.db.conv_get(req.conversation_id.as_deref().unwrap_or_default())?;
+    if st.pending_perms.lock().values().any(|p| p["conversation_id"] == conv.id.as_str()) {
+        return Err(unavailable("prompt"));
+    }
+    let cli = st.cc_ctl.lock().get(&conv.id).map(|c| c.tx.clone());
+    if cli.is_some() && !req.attachment_ids.is_empty() {
+        return Err(unavailable("attachment"));
+    }
+    let (content, atts, plan) = message_content(app, st, &conv, req, &|| false).await?;
+    let msg = Message {
+        id: new_id(),
+        conversation_id: conv.id.clone(),
+        parent_id: None,
+        role: "user".into(),
+        content: Value::Array(content),
+        // (`staged` and `typed` until it is stored: steer::store)
+        meta: json!({
+            "attachments": atts.iter().map(attachments::display_meta).collect::<Vec<_>>(),
+            "plan_mode": plan,
+            "staged": req.attachment_ids,
+            "typed": req.text,
+        }),
+        created_at: now_ms(),
+    };
+    let id = msg.id.clone();
+    crate::steer::push(&conv.id, msg).map_err(|r| unavailable(if r == "idle" && st.runs.lock().contains_key(&conv.id) { "busy" } else { r }))?;
+    if let Some(tx) = cli {
+        let _ = tx.send(crate::claudecode::Cmd::Steer);
+    }
+    Ok(json!({"conversation_id": conv.id, "message_id": id}))
 }
 
 #[tauri::command]
@@ -1951,6 +2012,36 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cr-cmd-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         Arc::new(AppState::new(crate::db::Db::open_in_memory().unwrap(), dir.clone(), dir.join("mcp.json")))
+    }
+
+    #[test]
+    fn a_fork_of_a_running_conversation_holds_what_is_stored_without_the_unfinished_reply() {
+        let st = test_state();
+        let conv = st.db.conv_create("chat", "claude-opus-5-5", None, None, &json!({})).unwrap();
+        let mut ids: Vec<String> = vec![];
+        for (role, text, meta) in [("user", "first", json!({})), ("assistant", "an answer", json!({"stop_reason": "end_turn"})), ("user", "second", json!({})), ("assistant", "half an ans", json!({}))] {
+            let m = Message { id: new_id(), conversation_id: conv.id.clone(), parent_id: ids.last().cloned(), role: role.into(), content: json!([{"type": "text", "text": text}]), meta, created_at: 0 };
+            st.db.msg_insert(&m).unwrap();
+            ids.push(m.id);
+        }
+        st.db.conv_set_leaf(&conv.id, ids.last().map(|s| s.as_str())).unwrap();
+        let texts = |id: &str| {
+            let leaf = st.db.conv_get(id).unwrap().current_leaf.unwrap();
+            st.db.path_to(&leaf).unwrap().iter().map(|m| render::plain_text(&m.content)).collect::<Vec<_>>()
+        };
+        // a turn runs: the fork ends at the person's message it answers
+        st.runs.lock().insert(conv.id.clone(), tokio_util::sync::CancellationToken::new());
+        let fork = fork_into_new(&st, &conv.id, &fork_point(&st, &conv.id).unwrap()).unwrap();
+        assert_ne!(fork, conv.id);
+        assert_eq!(texts(&fork), ["first", "an answer", "second"]);
+        assert_eq!(st.db.conv_get(&fork).unwrap().title, "Conversation (fork)");
+        // the original is untouched: the turn goes on writing its reply where it was
+        assert_eq!(texts(&conv.id), ["first", "an answer", "second", "half an ans"]);
+        assert_eq!(st.db.conv_get(&conv.id).unwrap().current_leaf.as_deref(), Some(ids[3].as_str()));
+        assert!(st.runs.lock().contains_key(&conv.id));
+        // with nothing running, all of it
+        st.runs.lock().remove(&conv.id);
+        assert_eq!(fork_point(&st, &conv.id).unwrap(), ids[3]);
     }
 
     /// A code session of `n` messages: answers in Markdown with a code
@@ -3801,14 +3892,33 @@ mod editor_tests {
 // ------------------------------------------------------------- fork into a new conversation
 
 /// Copy the conversation up to (and including) `message_id` into a new
-/// conversation, so an alternative can be explored on its own.
+/// conversation, so an alternative can be explored on its own; without one, the conversation as it is stored now
+/// (`fork_point`). A turn running in it goes on untouched.
 #[tauri::command]
-pub async fn fork_conversation(app: AppHandle, state: St<'_>, conversation_id: String, message_id: String) -> AppResult<Value> {
+pub async fn fork_conversation(app: AppHandle, state: St<'_>, conversation_id: String, message_id: Option<String>) -> AppResult<Value> {
     let st = state.inner().clone();
     // every message of the branch is copied and indexed for search
-    let fork = blocking(move || fork_into_new(&st, &conversation_id, &message_id)).await?;
+    let fork = blocking(move || {
+        let at = match message_id {
+            Some(m) => m,
+            None => fork_point(&st, &conversation_id)?,
+        };
+        fork_into_new(&st, &conversation_id, &at)
+    })
+    .await?;
     engine::emit_conv_updated(&app, &fork);
     Ok(json!({"conversation_id": fork}))
+}
+
+/// Where a fork of `conv_id` as it is stored now ends: its last message, or while a turn runs there, the
+/// person's message that turn answers (the unfinished reply stays out).
+fn fork_point(st: &AppState, conv_id: &str) -> AppResult<String> {
+    let leaf = st.db.conv_get(conv_id)?.current_leaf.ok_or_else(message_not_found)?;
+    if !st.runs.lock().contains_key(conv_id) {
+        return Ok(leaf);
+    }
+    let path = st.db.path_to(&leaf)?;
+    path.iter().rev().find(|m| m.role == "user" && !render::is_tool_result_msg(m)).map(|m| m.id.clone()).ok_or_else(message_not_found)
 }
 
 /// The copy for `fork_conversation`; returns the new conversation's id.
