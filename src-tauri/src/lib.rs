@@ -65,6 +65,7 @@ pub mod settings;
 pub mod shellenv;
 pub mod slash;
 pub mod shells;
+pub mod side_question;
 pub mod sidebar_cmds;
 pub mod skill_library;
 pub mod skills;
@@ -660,6 +661,8 @@ pub fn run() {
             commands::settings_import,
             commands::improve_prompt,
             commands::suggest_prompt,
+            side_question::side_question,
+            side_question::side_question_cancel,
             commands::slash_list,
             commands::slash_expand,
             commands::slash_save,

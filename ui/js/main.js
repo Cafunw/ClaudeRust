@@ -12,6 +12,7 @@ import * as workspace from './workspace.js';
 import * as keymap from './keymap.js';
 import './commands_builtin.js';
 import './commands_desktop.js';
+import './btw.js';
 import './rewind.js';
 import './memory_ui.js';
 import './context_ui.js';

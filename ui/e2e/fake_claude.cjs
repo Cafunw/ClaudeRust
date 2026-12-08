@@ -35,8 +35,11 @@
 //       anything else                  -> "Account answer to <text>. ..." in pieces
 //     with fast mode asked for (fastMode in the flag settings), each turn's init says it is off, as on an
 //     account without it, unless the message says "fast works"
-//     a message with shouldQuery false (an earlier conversation) is taken in, unanswered, a
+//     a message with shouldQuery false (an earlier conversation) is taken in, unanswered (its result's total: the running
+//     total a resumed CLI restores, 0.001 as each turn here reports, and the side questions it answered, 0.002 each), a
 //     generate_session_title request gets "E2E account chat", and initialize gets COMMANDS
+//     a side_question request (/btw) is answered 1.5 s later, beside a turn that goes on: "Side answer from the CLI
+//     to <question>." (logged with the history it got); a control_cancel_request withdraws it unanswered
 //     with --prompt-suggestions, a turn that ended well is followed 300 ms later by a prompt_suggestion line,
 //     "Tell me more about <the start of the text>"
 //     as the real CLI (2.1.326, capability msg_lifecycle_v1): a message that comes while a turn runs waits; one with
@@ -105,6 +108,9 @@ function turns() {
   let busy = false;
   // an interrupt (the app's Stop) came: the task steps end where they are
   let stopped = false;
+  // side questions being answered (request id -> their timer), and what those answered cost
+  const sides = new Map();
+  let sideCost = 0;
   const lifecycle = (item, state) => item.uuid && write({ type: 'command_lifecycle', command_uuid: item.uuid, state, uuid: `lc-${item.uuid}-${state}`, session_id: sid });
   let n = 0;
   // the app's answer to our request `id`
@@ -286,13 +292,25 @@ function turns() {
       const resolve = waiting.get(v.response?.request_id);
       waiting.delete(v.response?.request_id);
       if (resolve) resolve(v.response);
+    } else if (v.type === 'control_request' && v.request?.subtype === 'side_question') {
+      // as the real CLI (2.1.326): answered on its own, beside a turn that goes on
+      const q = v.request.question || '';
+      log({ side_question: q.slice(0, 300), history: v.request.history || null, busy, resumed: has('--resume'), persists: !has('--no-session-persistence') });
+      sides.set(v.request_id, setTimeout(() => {
+        sides.delete(v.request_id);
+        sideCost += 0.002;
+        write({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id, response: { response: `Side answer from the CLI to ${q.split('\n').pop()}.`, synthetic: false } } });
+      }, 1500));
+    } else if (v.type === 'control_cancel_request') {
+      clearTimeout(sides.get(v.request_id));
+      if (sides.delete(v.request_id)) write({ type: 'control_response', response: { subtype: 'error', request_id: v.request_id, error: 'Side question cancelled' } });
     } else if (v.type === 'control_request') {
       if (v.request?.subtype === 'interrupt') stopped = true;
       const response = { get_settings: { applied: {} }, generate_session_title: { title: 'E2E account chat' }, initialize: { commands: COMMANDS } }[v.request?.subtype] || {};
       write({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id, response } });
     } else if (v.type === 'user' && v.shouldQuery === false) {
       // a message of an earlier conversation, taken in without an answer
-      write({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, result: '', session_id: sid, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+      write({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, result: '', session_id: sid, total_cost_usd: (has('--resume') ? 0.001 : 0) + sideCost, usage: { input_tokens: 0, output_tokens: 0 } });
     } else if (v.type === 'user') {
       const blocks = (v.message.content || []).filter((b) => b.type === 'text');
       const text = blocks.filter((b) => !b.text.startsWith('<')).map((b) => b.text).join('\n');

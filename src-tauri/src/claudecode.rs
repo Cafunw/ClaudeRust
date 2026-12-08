@@ -288,6 +288,209 @@ async fn warm_title(st: &Arc<AppState>, conv_id: &str, description: &str) -> Opt
     answered.then(|| r["response"]["title"].as_str().map(String::from))
 }
 
+/// What a side question (`/btw`) got from Claude Code: its answer, whether that is the CLI's own note rather than
+/// the model's words, and, when a CLI of its own answered it, what it cost. (The conversation's own CLI counts it in
+/// its running total, so the turn that reports next has it.)
+pub struct SideAnswer {
+    pub text: String,
+    pub synthetic: bool,
+    pub cost: Option<f64>,
+}
+
+/// How long Claude Code itself gives a side question (2.1.326: 660 s).
+const SIDE_DEADLINE: Duration = Duration::from_secs(660);
+
+/// A side question answered as Claude Code answers `/btw` (its `side_question` request, probed on 2.1.326 against a
+/// mock API): from the conversation as its CLI holds it, by its model, with its tools denied, nothing of it written
+/// to the session. Put to the CLI of the conversation's running turn, else to its kept CLI where `path` ends; else to
+/// a CLI of its own that resumes the session and keeps nothing, given the conversation as text when there is no
+/// session to resume. `history`: this visit's earlier side questions and their answers.
+pub async fn side_question(st: &Arc<AppState>, conv: &crate::db::Conversation, path: &[Message], question: &str, history: &[Value], cancel: &CancellationToken) -> AppResult<SideAnswer> {
+    crate::shellenv::ready().await;
+    let rid = format!("btw-{}", new_id());
+    let mut req = json!({"subtype": "side_question", "question": question});
+    if !history.is_empty() {
+        req["history"] = json!(history);
+    }
+    if let Some(rx) = ask_live_cli(st, &conv.id, path, &rid, json!({"type": "control_request", "request_id": rid, "request": req})).await {
+        let answer = tokio::select! {
+            r = rx => r.ok(),
+            _ = cancel.cancelled() => {
+                withdraw(st, &conv.id, &rid).await;
+                return Err(AppError::Cancelled);
+            }
+            _ = tokio::time::sleep(SIDE_DEADLINE) => {
+                withdraw(st, &conv.id, &rid).await;
+                return Err(side_timeout());
+            }
+        };
+        // none: that CLI ended before it answered (a turn's does as the turn ends), so one of its own is asked
+        if let Some(r) = answer {
+            let (text, synthetic) = side_reply(st, &r)?;
+            return Ok(SideAnswer { text, synthetic, cost: None });
+        }
+    }
+    side_once(st, conv, path, question, history, cancel).await
+}
+
+fn side_timeout() -> AppError {
+    AppError::coded("cli_timeout", json!({"s": SIDE_DEADLINE.as_secs()}), "Claude took too long to answer.")
+}
+
+/// Writes side question `line` (`rid`) to the CLI of the conversation's running turn, else to its kept CLI when that
+/// holds the session where `path` ends: the receiver gets the CLI's answer. None when neither is there.
+async fn ask_live_cli(st: &Arc<AppState>, conv_id: &str, path: &[Message], rid: &str, line: Value) -> Option<oneshot::Receiver<Value>> {
+    let (tx, rx) = oneshot::channel();
+    let turn = st.cc_ctl.lock().get(conv_id).map(|c| c.tx.clone());
+    let tx = match turn {
+        Some(t) => match t.send(Cmd::Write(line.clone(), Some((rid.to_string(), tx)))) {
+            Ok(()) => return Some(rx),
+            Err(tokio::sync::mpsc::error::SendError(Cmd::Write(_, Some((_, tx))))) => tx,
+            Err(_) => return None,
+        },
+        None => tx,
+    };
+    let tip = path.iter().rev().find(|m| m.meta["cc_uuid"].is_string())?;
+    let mut w = st.cc_warm.lend(conv_id)?;
+    let here = w.tip == tip.id && tip.meta["cc_session"] == w.session.as_str() && matches!(w.proc.child.try_wait(), Ok(None));
+    if here {
+        w.proc.side.lock().insert(rid.to_string(), tx);
+        write_line(&mut w.proc.stdin, &line).await;
+    }
+    give_back(st, conv_id, w);
+    here.then_some(rx)
+}
+
+/// Withdraws side question `rid` from the conversation's CLI (it stops answering, as Claude Code's own client does).
+async fn withdraw(st: &Arc<AppState>, conv_id: &str, rid: &str) {
+    let line = json!({"type": "control_cancel_request", "request_id": rid});
+    let turn = st.cc_ctl.lock().get(conv_id).map(|c| c.tx.clone());
+    if turn.is_some_and(|t| t.send(Cmd::Write(line.clone(), None)).is_ok()) {
+        return;
+    }
+    if let Some(mut w) = st.cc_warm.lend(conv_id) {
+        w.proc.side.lock().remove(rid);
+        write_line(&mut w.proc.stdin, &line).await;
+        give_back(st, conv_id, w);
+    }
+}
+
+/// The answer in the CLI's response to a side question, and whether it is the CLI's own note (the model tried to
+/// use a tool, say); the CLI's note for a failed request ("(API error: …)") is that failure, said as a turn's is.
+fn side_reply(st: &AppState, r: &Value) -> AppResult<(String, bool)> {
+    if r["subtype"] == "error" {
+        return Err(turn_error(r["error"].as_str().unwrap_or("Claude Code couldn't answer.").to_string(), &Value::Null, &st.usage_limits.lock()));
+    }
+    let synthetic = r["response"]["synthetic"] != false;
+    match r["response"]["response"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if synthetic && t.starts_with("(API error: ") => {
+            let said = t.strip_prefix("(API error: ").and_then(|s| s.strip_suffix(')')).unwrap_or(t);
+            Err(turn_error(said.to_string(), &Value::Null, &st.usage_limits.lock()))
+        }
+        Some(t) => Ok((t.to_string(), synthetic)),
+        None => Err(AppError::coded("btw_no_answer", Value::Null, "No answer came for this side question.")),
+    }
+}
+
+/// A side question put to a CLI of its own (`side_question`): started as the conversation's next turn would start
+/// it, keeping nothing (`--no-session-persistence`), then ended. Its cost: the running total it reports after the
+/// answer, less what it restored with the session.
+async fn side_once(st: &Arc<AppState>, conv: &crate::db::Conversation, path: &[Message], question: &str, history: &[Value], cancel: &CancellationToken) -> AppResult<SideAnswer> {
+    let settings = st.settings.read().clone();
+    let cli = find_cli(&settings.claude_code_path).ok_or_else(not_installed)?;
+    let chat = conv.kind != "code";
+    let cwd = if chat { chat_dir(st) } else { conv.cwd.clone().unwrap_or_default() };
+    if !std::path::Path::new(&cwd).is_dir() {
+        return Err(AppError::coded("folder_not_found", json!({"path": cwd}), format!("The project folder no longer exists: {cwd}")));
+    }
+    let Launch { mut args, tail, system, sdk_tools, .. } = launch(st, conv, &settings, &cli).await?;
+    args.retain(|a| a != SUGGEST_FLAG);
+    args.push("--no-session-persistence".into());
+    let mut _prompt = None;
+    if chat {
+        let f = write_prompt(std::path::Path::new(&cwd), &format!("{}-btw", conv.id), &system)
+            .map_err(|e| AppError::coded("prompt_write_failed", json!({"path": cwd}), format!("Could not write the chat prompt (in {cwd}): {e}")))?;
+        args.extend(["--system-prompt-file".to_string(), f.0.display().to_string()]);
+        _prompt = Some(f);
+    }
+    // where its next turn would resume the session (`run_once`), else the conversation as text with the question
+    let mut question = question.to_string();
+    let mut before = 0.0;
+    let session = path.iter().rposition(|m| m.meta["cc_uuid"].is_string()).map(|i| &path[i]);
+    match session.and_then(|p| Some((p, p.meta["cc_session"].as_str()?))).filter(|(p, sid)| p.meta["cc_replay"] != true && transcript_exists(sid)) {
+        Some((p, sid)) => {
+            args.extend(["--resume".to_string(), sid.to_string()]);
+            // what the CLI restores is the transcript's own total
+            before = restored_cost(sid).or_else(|| p.meta["cc_cost_total"].as_f64()).unwrap_or(0.0);
+            if conv.options["cc_tip"].as_str() != Some(p.id.as_str()) {
+                args.extend(["--resume-session-at".to_string(), p.meta["cc_uuid"].as_str().unwrap_or("").to_string(), "--fork-session".to_string()]);
+            }
+        }
+        None => question = format!("<earlier_conversation>\n{}\n</earlier_conversation>\n\n{question}", history_context(path)),
+    }
+    args.extend(tail);
+    let mut p = Proc::start(&mut cli_command(&cli, &args, &cwd)).map_err(|e| AppError::coded("cli_start_failed", json!({"path": cli}), format!("Could not start Claude Code ({}): {e}", cli.display())))?;
+    let mut servers: Vec<&str> = sdk_tools.tools.iter().map(|(s, ..)| s.as_str()).collect();
+    servers.sort_unstable();
+    servers.dedup();
+    if !servers.is_empty() {
+        write_line(&mut p.stdin, &json!({"type": "control_request", "request_id": new_id(), "request": {"subtype": "initialize", "sdkMcpServers": servers}})).await;
+    }
+    let rid = format!("btw-{}", new_id());
+    let mut req = json!({"subtype": "side_question", "question": question});
+    if !history.is_empty() {
+        req["history"] = json!(history);
+    }
+    write_line(&mut p.stdin, &json!({"type": "control_request", "request_id": rid, "request": req})).await;
+    let read = async {
+        let mut answer: Option<AppResult<(String, bool)>> = None;
+        loop {
+            let next = match answer {
+                // after the answer, its cost: a message taken in unanswered reports the running total
+                Some(_) => tokio::time::timeout(Duration::from_secs(10), p.out.recv()).await.ok().flatten(),
+                None => p.out.recv().await,
+            };
+            let Some(l) = next else { return answer.map(|a| a.map(|a| (a, None))) };
+            let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+            match v["type"].as_str() {
+                Some("control_request") if v["request"]["subtype"] == "mcp_message" => {
+                    let msg = &v["request"]["message"];
+                    let reply = sdk_mcp_reply(&sdk_tools, v["request"]["server_name"].as_str().unwrap_or(""), msg)
+                        .unwrap_or_else(|| json!({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": "Side questions cannot use tools"}}));
+                    write_line(&mut p.stdin, &mcp_response(&v["request_id"], reply)).await;
+                }
+                Some("control_response") if v["response"]["request_id"] == rid.as_str() => {
+                    answer = Some(side_reply(st, &v["response"]));
+                    write_line(&mut p.stdin, &json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "."}]}, "parent_tool_use_id": null, "session_id": "", "shouldQuery": false})).await;
+                }
+                Some("result") if answer.is_some() => {
+                    let cost = v["total_cost_usd"].as_f64().map(|t| (t - before).max(0.0));
+                    return answer.map(|a| a.map(|a| (a, cost)));
+                }
+                _ => {}
+            }
+        }
+    };
+    let got = tokio::select! {
+        r = read => r,
+        _ = cancel.cancelled() => Some(Err(AppError::Cancelled)),
+        _ = tokio::time::sleep(SIDE_DEADLINE) => Some(Err(side_timeout())),
+    };
+    let err_tail = p.err_tail.clone();
+    p.stop(true).await;
+    match got {
+        Some(r) => r.map(|((text, synthetic), cost)| SideAnswer { text, synthetic, cost }),
+        None => {
+            let said = err_tail.lock().iter().cloned().collect::<Vec<_>>().join("\n");
+            Err(if said.trim().is_empty() {
+                AppError::coded("claude_code", Value::Null, "Claude Code exited before it answered.")
+            } else {
+                turn_error(truncate_chars(&said, 1500), &Value::Null, &st.usage_limits.lock())
+            })
+        }
+    }
+}
+
 /// The `result` line of a `--output-format json` run: the whole output, or (with a warning line before it,
 /// or as the array `--verbose` makes) the last result in it.
 fn json_result(stdout: &[u8]) -> Value {
@@ -737,8 +940,30 @@ fn suggestion_of(line: &str) -> Option<String> {
     (v["type"] == "prompt_suggestion").then(|| v["suggestion"].as_str().unwrap_or_default().to_string())
 }
 
+/// Side questions (`/btw`) a CLI is answering, by their request id: the answer goes to the one asking, whoever
+/// reads the CLI's other lines meanwhile (a turn, the chat's kept CLI waiting, a Stop's end).
+type SideWaits = Arc<parking_lot::Mutex<HashMap<String, oneshot::Sender<Value>>>>;
+
+/// Hands a `control_response` line to the side question waiting for it; false for any other line.
+fn side_answer(waits: &SideWaits, line: &str) -> bool {
+    if !line.contains("\"control_response\"") {
+        return false;
+    }
+    let mut w = waits.lock();
+    if w.is_empty() {
+        return false;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+    let Some(tx) = v["response"]["request_id"].as_str().and_then(|id| w.remove(id)) else { return false };
+    let _ = tx.send(v["response"].clone());
+    true
+}
+
+/// How long a CLI being ended still gets to answer the side questions put to it.
+const SIDE_GRACE: Duration = Duration::from_secs(60);
+
 /// A running CLI: its input, its output lines (read beside it, so one kept between turns never blocks on a
-/// full pipe), the last lines it wrote to stderr, and where its prompt suggestions go.
+/// full pipe), the last lines it wrote to stderr, where its prompt suggestions go, and the side questions it answers.
 struct Proc {
     child: tokio::process::Child,
     stdin: Option<tokio::process::ChildStdin>,
@@ -746,6 +971,7 @@ struct Proc {
     err_tail: Arc<parking_lot::Mutex<VecDeque<String>>>,
     err_reader: tokio::task::JoinHandle<()>,
     suggest: SuggestTo,
+    side: SideWaits,
 }
 
 impl Proc {
@@ -756,6 +982,8 @@ impl Proc {
         let (tx, out) = tokio::sync::mpsc::unbounded_channel();
         let suggest = SuggestTo::default();
         let to = suggest.clone();
+        let side = SideWaits::default();
+        let waits = side.clone();
         tokio::spawn(async move {
             let Some(stdout) = stdout else { return };
             let mut lines = BufReader::new(stdout).lines();
@@ -767,10 +995,15 @@ impl Proc {
                     }
                     continue;
                 }
+                if side_answer(&waits, &l) {
+                    continue;
+                }
                 if tx.send(l).is_err() {
                     break;
                 }
             }
+            // the CLI is gone: those still waiting are told so (their sender goes)
+            waits.lock().clear();
         });
         let err_tail: Arc<parking_lot::Mutex<VecDeque<String>>> = Arc::default();
         let tail = err_tail.clone();
@@ -787,12 +1020,16 @@ impl Proc {
                 t.push_back(l);
             }
         });
-        Ok(Proc { child, stdin, out, err_tail, err_reader, suggest })
+        Ok(Proc { child, stdin, out, err_tail, err_reader, suggest, side })
     }
 
     /// Let it exit on its own (or stop it, `broke_off`), then read what it last wrote: a process it left
-    /// running can keep the pipe open.
+    /// running can keep the pipe open. A side question it is answering gets its answer first (`SIDE_GRACE`).
     async fn stop(self, broke_off: bool) {
+        let until = Instant::now() + SIDE_GRACE;
+        while !broke_off && !self.side.lock().is_empty() && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         stop_cli(self.child, self.stdin, broke_off).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), self.err_reader).await;
     }
@@ -1530,6 +1767,9 @@ pub enum Cmd {
     /// The person's Stop while workflows run: it ends the busy turn and spares
     /// them, as Claude Code does where each task has its own Stop.
     StopTurn,
+    /// A line for the CLI as it is, and the side question (request id) whose answer goes to the sender: a side
+    /// question, or its withdrawal. One the turn never wrote (it ended first) drops the sender.
+    Write(Value, Option<(String, oneshot::Sender<Value>)>),
 }
 
 /// The line to a conversation's running CLI turn, whether the turn is waiting
@@ -1997,7 +2237,7 @@ async fn run_once<R: Runtime>(
             }
         }
     };
-    let Proc { child, mut stdin, mut out, err_tail, err_reader, suggest } = proc;
+    let Proc { child, mut stdin, mut out, err_tail, err_reader, suggest, side } = proc;
     // the line to this run: Stop for one workflow, a message while one runs
     let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<Cmd>();
     st.cc_ctl.lock().insert(conv_id.to_string(), Ctl { tx: ctl_tx, waiting: false, spare: false });
@@ -2236,6 +2476,12 @@ async fn run_once<R: Runtime>(
                             sync_waiting!();
                         }
                         Cmd::StopTurn => {}
+                        Cmd::Write(line, wait) => {
+                            if let Some((rid, tx)) = wait {
+                                side.lock().insert(rid, tx);
+                            }
+                            write_line(&mut stdin, &line).await;
+                        }
                     }
                     continue;
                 }
@@ -2618,7 +2864,7 @@ async fn run_once<R: Runtime>(
         let _ = app.emit("permission-resolved", json!({"request_id": req_id, "conversation_id": conv_id}));
     }
     let tail = err_tail.clone();
-    let mut proc = Some(Proc { child, stdin, out, err_tail, err_reader, suggest });
+    let mut proc = Some(Proc { child, stdin, out, err_tail, err_reader, suggest, side });
     // the earlier conversation didn't all go in: the CLI ended, or answered what it was only to take in
     let replay_cut = !replay_lines.is_empty() && !interrupted && ts.rows.len() == seeded;
     // Let the CLI exit on its own, then stop it and everything it started (what it last wrote, why it
@@ -3144,6 +3390,58 @@ mod tests {
         }
         assert_eq!(kinds, ["result", "system"], "the turn never sees it");
         assert_eq!(*got.lock(), ["Run the tests"]);
+    }
+
+    #[tokio::test]
+    async fn a_side_questions_answer_goes_to_the_one_asking_whoever_reads_the_cli() {
+        // the CLI's lines through `Proc`, from a stand-in that writes back what it reads
+        let echo = || {
+            let mut cmd = tokio::process::Command::new(if cfg!(windows) { "findstr" } else { "cat" });
+            if cfg!(windows) {
+                cmd.arg("^");
+            }
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+            Proc::start(&mut cmd).unwrap()
+        };
+        let mut p = echo();
+        let (tx, rx) = oneshot::channel();
+        p.side.lock().insert("btw-1".into(), tx);
+        // one it never answers
+        let (tx, unanswered) = oneshot::channel();
+        p.side.lock().insert("btw-2".into(), tx);
+        let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "btw-1", "response": {"response": "Day 2 is the old town.", "synthetic": false}}});
+        for l in [json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {}}}), answer, json!({"type": "result", "subtype": "success"})] {
+            write_line(&mut p.stdin, &l).await;
+        }
+        p.stdin = None;
+        let got = tokio::time::timeout(Duration::from_secs(20), rx).await.unwrap().unwrap();
+        assert_eq!(got["response"]["response"], "Day 2 is the old town.");
+        let mut ids = vec![];
+        while let Some(l) = tokio::time::timeout(Duration::from_secs(20), p.out.recv()).await.unwrap() {
+            let v: Value = serde_json::from_str(&l).unwrap();
+            ids.push(v["response"]["request_id"].as_str().unwrap_or(v["type"].as_str().unwrap()).to_string());
+        }
+        assert_eq!(ids, ["init", "result"], "the turn sees the rest, not the answer");
+        // the CLI ended first: the one asking hears it at once (and asks a CLI of its own)
+        assert!(tokio::time::timeout(Duration::from_secs(20), unanswered).await.unwrap().is_err());
+        assert!(p.side.lock().is_empty());
+    }
+
+    #[test]
+    fn a_side_questions_reply_is_its_answer_or_the_failure_it_says() {
+        let dir = std::env::temp_dir().join(format!("cr-cc-side-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = AppState::new(crate::db::Db::open_in_memory().unwrap(), dir.clone(), dir.join("mcp.json"));
+        let reply = |r: Value| side_reply(&st, &json!({"subtype": "success", "request_id": "btw-1", "response": r}));
+        assert_eq!(reply(json!({"response": "Three days.", "synthetic": false})).unwrap(), ("Three days.".to_string(), false));
+        let note = "(The model tried to call Bash instead of answering directly. Try rephrasing or ask in the main conversation.)";
+        assert_eq!(reply(json!({"response": note, "synthetic": true})).unwrap(), (note.to_string(), true));
+        assert_eq!(reply(json!({"response": null, "synthetic": false})).unwrap_err().kind(), "btw_no_answer");
+        // the CLI's note for a failed request is that failure, coded as a turn's
+        assert_eq!(reply(json!({"response": "(API error: You’ve hit your limit · resets 5pm (Europe/Istanbul))", "synthetic": true})).unwrap_err().kind(), "cli_usage_limit");
+        let refused = side_reply(&st, &json!({"subtype": "error", "request_id": "btw-1", "error": "Session is shutting down"})).unwrap_err();
+        assert_eq!(refused.kind(), "claude_code");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
