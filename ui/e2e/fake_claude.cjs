@@ -15,6 +15,8 @@
 //                                         its mode is bypassPermissions, and says "Started: <id>" or "Not started: <why>";
 //                                         "start a slow session" gives a brief the child answers slowly, "start a
 //                                         nested session" one that makes the child start one too
+//       "... name this session <title>" -> calls the app's set_session_title (sessions.rs) with <title> without asking
+//                                         (in --allowedTools), and says "Named: <result>"
 //       "... search sessions for <word> ..." -> calls the app's conversation_search (past_chats.rs) for <word> without
 //                                         asking (the app allows its own tools), and says "Found <n> hits."
 //       "... take the skill <name> ..." -> calls the skill library's search_skills, then take_skill (after asking permission
@@ -202,6 +204,15 @@ function turns() {
         await step([update('3', 'completed')], ['Updated task #3 status']);
         await say('All three tasks are done.', 0);
       }
+    } else if (/\bname this session \S/i.test(text)) {
+      const input = { title: /\bname this session (.+)/i.exec(text)[1] };
+      const call = { type: 'tool_use', id: `toolu_title_${process.pid}_${++m}`, name: 'mcp__clauderust_session__set_session_title', input };
+      message(`msg_${process.pid}_title${m}`, [call]);
+      const r = await ask({ subtype: 'mcp_message', server_name: 'clauderust_session', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_session_title', arguments: input } } });
+      const result = r.response?.mcp_response?.result?.content?.[0]?.text ?? 'no answer';
+      log({ tool: 'set_session_title', result });
+      write({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: result }] }, parent_tool_use_id: null, session_id: sid, uuid: `${call.id}-result` });
+      await say(`Named: ${result}`, 0);
     } else if (/\bsearch sessions for \S/i.test(text)) {
       const input = { query: /\bsearch sessions for (\S+)/i.exec(text)[1] };
       const call = { type: 'tool_use', id: `toolu_search_${process.pid}_${++m}`, name: 'mcp__past_chats__conversation_search', input };

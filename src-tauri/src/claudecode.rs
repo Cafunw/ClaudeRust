@@ -1731,10 +1731,9 @@ async fn launch(st: &AppState, conv: &crate::db::Conversation, settings: &crate:
         let unloaded = rc.mcp_names.keys().filter(|n| !offered(n)).cloned().collect();
         sdk_tools = Arc::new(SdkTools { tools, mcp: rc.mcp_names.keys().cloned().collect(), unloaded: parking_lot::Mutex::new(unloaded), ..Default::default() });
     } else {
-        if let Some(block) = crate::engine::conversation_instructions(&conv.options) {
-            args.push("--append-system-prompt".into());
-            args.push(block);
-        }
+        // when to name the session (sessions.rs), then the conversation's instructions
+        args.push("--append-system-prompt".into());
+        args.push(crate::engine::conversation_instructions(&conv.options).map_or_else(|| crate::sessions::NAMING.to_string(), |b| format!("{}\n\n{b}", crate::sessions::NAMING)));
         (sdk_tools, chat_allowed) = code_sdk_tools(settings.chat_search);
     }
     let budget = crate::engine::turn_budget(conv, settings);
@@ -3382,9 +3381,27 @@ mod tests {
     fn a_code_session_hosts_the_session_tools_and_only_starting_one_asks() {
         let (tools, allowed) = code_sdk_tools(false);
         let names: Vec<(&str, &str)> = tools.tools.iter().map(|(s, n, _)| (s.as_str(), n.as_str())).collect();
-        assert_eq!(names, vec![("clauderust_session", "start_session"), ("clauderust_session", "send_message"), ("clauderust_session", "list_sessions"), ("skill_library", "search_skills"), ("skill_library", "take_skill")]);
-        // (a take is decided on each call: it may add a skill)
-        assert_eq!(allowed, vec!["mcp__clauderust_session__send_message".to_string(), "mcp__clauderust_session__list_sessions".to_string(), "mcp__skill_library__search_skills".to_string()]);
+        assert_eq!(
+            names,
+            vec![
+                ("clauderust_session", "start_session"),
+                ("clauderust_session", "send_message"),
+                ("clauderust_session", "list_sessions"),
+                ("clauderust_session", "set_session_title"),
+                ("skill_library", "search_skills"),
+                ("skill_library", "take_skill")
+            ]
+        );
+        // (a take is decided on each call: it may add a skill; naming the session never asks)
+        assert_eq!(
+            allowed,
+            vec![
+                "mcp__clauderust_session__send_message".to_string(),
+                "mcp__clauderust_session__list_sessions".to_string(),
+                "mcp__clauderust_session__set_session_title".to_string(),
+                "mcp__skill_library__search_skills".to_string()
+            ]
+        );
         let skills = sdk_mcp_reply(&tools, "skill_library", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         assert!(skills["result"]["tools"].as_array().unwrap().iter().all(|t| t["_meta"]["anthropic/alwaysLoad"] == true), "the library's tools aren't deferred either");
         // while searching past sessions is on, its tools too, which never ask

@@ -1280,6 +1280,72 @@ fn a_start_in_default_mode_asks_first_and_do_it_here_refuses_it() {
     });
 }
 
+/// The agent names its session (a title as a model may write one), then says "Named." to the tool's result.
+fn naming_script(b: &Value) -> Reply {
+    let content = b["messages"].as_array().unwrap().last().unwrap()["content"].as_array().cloned().unwrap_or_default();
+    if content.iter().any(|c| c["type"] == "tool_result") {
+        return Reply::Stream(reply(b, vec![text_block(0, &["Named."])], "end_turn"));
+    }
+    let long = "x".repeat(100);
+    let title = if content.iter().any(|c| c["text"] == "long") { long.as_str() } else { "**Title:** \"Fix the flaky tests.\"" };
+    Reply::Stream(reply(b, vec![tool_block(0, "toolu_t", "set_session_title", &json!({"title": title}))], "tool_use"))
+}
+
+/// The text of the tool result in this conversation's current branch.
+fn tool_result_text(h: &Harness) -> String {
+    h.path().iter().find(|m| m.content[0]["type"] == "tool_result").unwrap().content[0]["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_code_session_names_itself_but_never_over_the_persons_name() {
+    block_on(async {
+        let api = api(naming_script).await;
+        let h = code_session(&api, "default");
+        let folder = h.st.db.conv_get(&h.conv).unwrap().cwd.unwrap();
+        h.send("The tests fail now and then");
+        ended_times(&h, 1).await;
+        assert!(h.events("permission-request").is_empty(), "naming never asks");
+        let sent = api.streams();
+        assert!(offered(&sent[0]).iter().any(|n| n == "set_session_title"));
+        assert!(sent[0]["system"].to_string().contains(clauderust_lib::sessions::NAMING), "the system text says when");
+        assert_eq!(h.st.db.conv_get(&h.conv).unwrap().title, "Fix the flaky tests", "cleaned as titles are");
+        assert_eq!(tool_result_text(&h), "This session is now named \"Fix the flaky tests\".");
+        assert!(!h.events("conversation-updated").is_empty(), "the sidebar and the top bar hear of it");
+        // bounded as titles are
+        h.send("long");
+        ended_times(&h, 2).await;
+        assert_eq!(h.st.db.conv_get(&h.conv).unwrap().title, clauderust_lib::util::truncate_chars(&"x".repeat(100), 80));
+        // a name the person gave it stays, and the agent is told so
+        h.st.db.conv_set_title(&h.conv, "Mine").unwrap();
+        let mut o = h.st.db.conv_get(&h.conv).unwrap().options;
+        o["title_by"] = json!("person");
+        h.st.db.conv_set_options(&h.conv, &o).unwrap();
+        h.send("Rename it");
+        ended_times(&h, 3).await;
+        assert_eq!(h.st.db.conv_get(&h.conv).unwrap().title, "Mine");
+        assert_eq!(tool_result_text(&h), "The person named this session \"Mine\" themselves, so it keeps that name.");
+        let _ = std::fs::remove_dir_all(folder);
+    });
+}
+
+#[test]
+fn a_started_sessions_new_name_reaches_its_parent() {
+    block_on(async {
+        let api = api(naming_script).await;
+        let h = code_session(&api, "default");
+        let child = h.st.db.conv_create("code", "claude-opus-5-5", None, Some("/p"), &json!({"engine": "builtin"})).unwrap();
+        h.st.db.conv_set_parent(&child.id, Some(&h.conv)).unwrap();
+        h.st.db.conv_set_title(&child.id, "Given by the parent").unwrap();
+        let (text, failed) = clauderust_lib::sessions::call_tool(h.app.handle(), &h.st, &child.id, "set_session_title", &json!({"title": "Its own name"})).await;
+        assert_eq!((text.as_str(), failed), ("This session is now named \"Its own name\".", false));
+        let family = clauderust_lib::sessions::family(&h.st, &h.conv).unwrap();
+        assert_eq!(family["children"][0]["title"], "Its own name", "the parent's card and tree read it");
+        assert!(!h.events("sessions-changed").is_empty(), "the parent's view is told");
+        let (text, failed) = clauderust_lib::sessions::call_tool(h.app.handle(), &h.st, &child.id, "set_session_title", &json!({"title": " \"\" "})).await;
+        assert_eq!((text.as_str(), failed), ("A title is required.", true));
+    });
+}
+
 #[test]
 fn a_list_of_conversations_is_deleted_and_what_could_not_be_is_said() {
     block_on(async {

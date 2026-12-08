@@ -209,8 +209,9 @@ const TOOL_ICONS = { MultiEdit: 'edit', NotebookEdit: 'edit', LS: 'folder', WebF
 
 // the agent's own task list: TodoWrite (the API engine's, and Claude Code's with its tasks off) and Claude Code's task tools
 const TASK_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
-/** A task tool's call that adds no row of its own (task_list.js shows the list): any but a failed one or one that asks. */
-const quietTaskTool = (p) => p.kind === 'tool' && !p.server && TASK_TOOLS.has(p.tool) && p.status !== 'error' && p.status !== 'awaiting_permission';
+/** A call that adds no row of its own: a task tool's (task_list.js shows the list) or the session naming itself (its
+ *  title shows it), any but a failed one or one that asks. */
+const quietTaskTool = (p) => p.kind === 'tool' && ((!p.server && TASK_TOOLS.has(p.tool)) || isSessionTool(p, 'set_session_title')) && p.status !== 'error' && p.status !== 'awaiting_permission';
 
 function toolSummary(p) {
   const i = p.input || {};
@@ -218,6 +219,7 @@ function toolSummary(p) {
   if (isSessionTool(p)) return { name: t('sess_label'), arg: i.title || '' };
   if (isSessionTool(p, 'send_message')) return { name: t('sess_sent'), arg: sentTo(p) };
   if (isSessionTool(p, 'list_sessions')) return { name: t('sess_listed'), arg: '' };
+  if (isSessionTool(p, 'set_session_title')) return { name: t('sess_titled'), arg: i.title || '' };
   if (isPastTool(p)) return pastSummary(p);
   if (isSkillTool(p, 'search_skills')) return { name: t('sl_searched'), arg: i.query || '' };
   if (isSkillTool(p)) return { name: t('sl_took'), arg: [i.name, i.file].filter(Boolean).join(' · ') };
@@ -660,7 +662,7 @@ const STEP_WORDS = {
 };
 const FILE_WORDS = new Set(['read', 'edit', 'write']);
 // said once however many times they were done ("Searched the code")
-const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'todo_read', 'plan', 'sess_list', 'sl_search']);
+const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'todo_read', 'plan', 'sess_list', 'sess_title', 'sl_search']);
 
 /** A step's word for its group's line, and what tells its counted things apart (a file's path, an MCP server). */
 function stepWord(p) {
@@ -669,6 +671,7 @@ function stepWord(p) {
   if (isSessionTool(p)) return ['sess_start', ''];
   if (isSessionTool(p, 'send_message')) return ['sess_msg', ''];
   if (isSessionTool(p, 'list_sessions')) return ['sess_list', ''];
+  if (isSessionTool(p, 'set_session_title')) return ['sess_title', ''];
   if (isPastTool(p)) return ['chats', ''];
   if (isSkillTool(p, 'search_skills')) return ['sl_search', ''];
   if (isSkillTool(p)) return ['sl_take', ''];
