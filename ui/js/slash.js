@@ -78,7 +78,7 @@ export function commandOf(text) {
 // then, they wait in the queue and are run as commands when their turn comes (chat.js sendQueued).
 const RUN_NOW = new Set(['auto-compact', 'doctor', 'model', 'effort', 'fast', 'ultracode', 'permissions', 'theme', 'skills', 'keybindings', 'login', 'logout',
   'config', 'mcp', 'context', 'cost', 'usage', 'budget', 'rename', 'copy', 'export', 'diff', 'terminal', 'changes', 'tasks', 'workflows',
-  'artifacts', 'resume', 'help', 'shortcuts', 'todos', 'hooks', 'memory', 'watch', 'schedule']);
+  'artifacts', 'plugins', 'resume', 'help', 'shortcuts', 'todos', 'hooks', 'memory', 'watch', 'schedule']);
 
 /** Whether `text` is one of the app's commands that runs at once while a turn runs. */
 export const runsNow = (text) => RUN_NOW.has((commandOf(text) || {}).name);

@@ -1,4 +1,4 @@
-// "Add custom connector" (Settings → Developer): a remote MCP server by name
+// "Add custom connector" (the Plugins page's Add): a remote MCP server by name
 // and URL, with a bearer token for servers that take a fixed one; the rest
 // sign in with OAuth in the browser (mcp_oauth.rs), which the dialog offers
 // once the server asks for it. Written to the MCP config with

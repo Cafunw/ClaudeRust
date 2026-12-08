@@ -3,23 +3,18 @@ import { icon } from './icons.js';
 import { t, LANGUAGES, currentLanguage } from './i18n.js';
 import { call, isMac, on as onBackend } from './api.js';
 import { store, emit, on } from './store.js';
-import { $, esc, h, modal, button, toast, errorToast, confirmDialog, menuStep, showMenu } from './util.js';
+import { $, esc, h, modal, button, toast, errorToast, confirmDialog, menuStep } from './util.js';
 import { renderImport } from './importer.js';
 import * as keymap from './keymap.js';
 import { updatesSection } from './updates.js';
 import { accountStatus, signInButton, planName, CC_SETUP_URL } from './account.js';
-import { oauthControls } from './mcp_oauth_ui.js';
 import { errorNotice } from './neterr.js';
-import { connectorDialog, removeConnector } from './mcp_connector.js';
 import { diagnosticsReport } from './diagnostics.js';
-import { openDirectory } from './connector_directory.js';
-import { iconHtml, toolLabelHtml } from './mcp_tool_info.js';
-import { installExtension, installedExtension, extensionControls, nodeRuntimeRow } from './extensions_page.js';
-import { openExtensionDirectory, updateExtension } from './extension_directory.js';
-import { renderSkills } from './skills_page.js';
+import { nodeRuntimeRow } from './extensions_page.js';
+import { editConfig, serverLogs } from './plugin_tools.js';
 import { renderMemory } from './memory_page.js';
 import { styleEditor } from './style_gen.js';
-import { wholeIn, acceleratorBinding, acceleratorFromEvent, cliProblem, toolGroup, toolPolicy, groupPolicy, policyPatch } from './settings_values.js';
+import { wholeIn, acceleratorBinding, acceleratorFromEvent, cliProblem } from './settings_values.js';
 
 const TABS = [
   ['general', 'user', 's_profile'],
@@ -28,7 +23,6 @@ const TABS = [
   ['import', 'download', 's_import'],
   ['features', 'sparkle', 's_features'],
   ['memory', 'bulb', 'mem_title'],
-  ['skills', 'book', 'sk_title'],
   ['developer', 'plug', 's_developer'],
   ['code', 'terminal', 's_code'],
   ['desktop', 'monitor', 's_desktop'],
@@ -71,6 +65,8 @@ function recordKeys(chip, take, done) {
 }
 
 export function openSettings(tab = 'general') {
+  // Skills were a page of Settings: they are on the Plugins page now
+  if (tab === 'skills') { emit('navigate', { name: 'plugins', params: { filter: 'skills' } }); return; }
   if (current) { current.show(tab); return; }
   const root = h(`<div class="settings"><nav class="settings-nav" role="tablist" aria-orientation="vertical"></nav><div class="settings-body" role="tabpanel"></div></div>`);
   const nav = $('.settings-nav', root);
@@ -96,7 +92,7 @@ export function openSettings(tab = 'general') {
   // what the shown tab subscribed to, undone when another tab is shown or Settings closes
   const leaving = [];
   const leave = () => { for (const f of leaving.splice(0)) f(); };
-  const m = modal({ title: t('settings'), body: root, wide: true, cls: 'tall', onClose: () => { current = null; stopRecording(); off(); leave(); openGroups.clear(); } });
+  const m = modal({ title: t('settings'), body: root, wide: true, cls: 'tall', onClose: () => { current = null; stopRecording(); off(); leave(); } });
   m.body.style.padding = '0';
   m.body.style.flex = '1';
   m.body.style.minHeight = '0';
@@ -405,51 +401,44 @@ const RENDER = {
     body.appendChild(row(t('caching_toggle'), t('caching_toggle_d'), toggle('prompt_caching')));
   },
 
-  async developer(body) {
-    body.appendChild(h(`<h3>${t('mcp_title')}</h3>`));
-    body.appendChild(h(`<p class="muted" style="margin:-6px 0 16px">${esc(t('mcp_desc'))}</p>`));
-    const actions = h('<div class="row" style="margin-bottom:16px;flex-wrap:wrap"></div>');
-    const servers = h('<div></div>');
-    body.append(actions, servers, nodeRuntimeRow());
+  async developer(body, tab) {
+    body.appendChild(h(`<h3>${t('s_developer')}</h3>`));
+    // the servers, connectors, extensions and skills themselves are on the Plugins page; here the
+    // configuration file as it is, the servers' logs and the options for developers
+    const go = h(`<div class="notice dev-pointer">${icon('plug', 15)}<div class="grow small">${esc(t('pl_moved'))}</div><button class="btn sm primary" data-a="plugins">${esc(t('pl_open'))}</button></div>`);
+    go.querySelector('[data-a=plugins]').onclick = () => { tab.close(); emit('navigate', { name: 'plugins' }); };
+    body.appendChild(go);
+    body.appendChild(h(`<h4>${esc(t('dev_config'))}</h4>`));
+    body.appendChild(h(`<p class="help" style="margin:-4px 0 8px">${esc(t('mcp_desc'))}</p>`));
+    const problem = h('<div></div>');
+    const actions = h('<div class="row dev-config" style="margin-bottom:12px;flex-wrap:wrap"></div>');
+    const logs = h('<div class="dev-logs"></div>');
+    body.append(problem, actions, h(`<h4>${esc(t('dev_logs'))}</h4>`), logs, nodeRuntimeRow());
     if ('extensions_auto_update' in store.settings) body.appendChild(row(t('ext_auto_update'), t('ext_auto_update_d'), toggle('extensions_auto_update')));
-    let status;
     const draw = async (st) => {
-      status = st || await call('mcp_status');
+      const status = st || await call('mcp_status');
       store.mcpServers = status.servers;
-      // installed extensions the directory lists a newer version of, by server name
-      const updates = new Map((await call('extension_directory').catch(() => [])).filter((e) => e.update && e.asset && e.installed).map((e) => [e.installed.name, e]));
-      servers.innerHTML = '';
       // a config that can't be used starts no servers: say why
-      if (status.config_problem) servers.appendChild(h(`<div class="notice error" style="margin:0 0 14px">${icon('alert', 15)}<div class="grow small">${esc(status.config_problem)}</div></div>`));
-      if (!status.servers.length) servers.appendChild(h(`<div class="empty-state" style="padding:30px">${icon('plug', 28)}<div style="margin-top:8px">${t('no_servers')}</div></div>`));
-      for (const s of status.servers) {
-        const card = serverCard(s, draw, status);
-        const ext = installedExtension(status, s.name);
-        const e = updates.get(s.name);
-        if (ext) card.querySelector('.head').after(extensionControls(ext, draw, e && { version: e.version, run: (b) => updateExtension(e, b, draw) }));
-        servers.appendChild(card);
+      problem.replaceChildren();
+      if (status.config_problem) problem.appendChild(h(`<div class="notice error" style="margin:0 0 14px">${icon('alert', 15)}<div class="grow small">${esc(status.config_problem)}</div></div>`));
+      actions.replaceChildren(...[
+        button(t('edit_config'), '', () => editConfig(status, draw)),
+        button(t('open_file'), 'ghost', () => call('open_path', { path: status.config_path }).catch(errorToast)),
+        button(t('reload'), 'ghost', async () => { try { await draw(await call('mcp_reload')); } catch (e) { errorToast(e); } }),
+        status.claude_desktop_config && button(t('import_claude'), 'ghost', () => emit('open-settings', 'import')),
+        h(`<span class="small muted mono ellipsis" style="max-width:100%" title="${esc(status.config_path)}">${esc(status.config_path)}</span>`),
+      ].filter(Boolean));
+      logs.replaceChildren();
+      const withLogs = status.servers.filter((s) => s.logs && s.logs.length);
+      if (!withLogs.length) logs.appendChild(h(`<p class="small muted" style="margin:0 0 12px">${esc(t(status.servers.length ? 'dev_no_logs' : 'no_servers'))}</p>`));
+      for (const s of withLogs) {
+        const d = h(`<details class="dev-log"><summary>${esc(s.name)} <span class="muted small">${esc(t('st_' + s.status))}</span></summary></details>`);
+        d.appendChild(serverLogs(s));
+        logs.appendChild(d);
       }
-      actions.innerHTML = '';
-      // the ways to add a server first (a connector from the directory or by its address, a local one
-      // as an extension); what works on the config file itself under ⋯
-      actions.append(
-        button(t('cd_title'), 'primary', () => openDirectory(status, draw)),
-        button(t('cc_title'), '', () => connectorDialog(status, draw)),
-        button(t('ed_title'), '', () => openExtensionDirectory(draw)),
-      );
-      const more = h(`<button class="btn" aria-haspopup="menu" title="${esc(t('more_actions'))}" aria-label="${esc(t('more_actions'))}">${icon('more', 16)}</button>`);
-      more.onclick = () => showMenu(more, [
-        { label: t('install_extension'), icon: 'download', onClick: () => installExtension(draw) },
-        { label: t('edit_config'), icon: 'edit', onClick: () => editConfig(status, draw) },
-        { label: t('open_file'), icon: 'file', onClick: () => call('open_path', { path: status.config_path }).catch(errorToast) },
-        { label: t('reload'), icon: 'refreshCw', onClick: async () => { try { await draw(await call('mcp_reload')); } catch (e) { errorToast(e); } } },
-        status.claude_desktop_config && { label: t('import_claude'), icon: 'download', onClick: () => emit('open-settings', 'import') },
-      ], { width: 240 });
-      actions.appendChild(more);
-      actions.appendChild(h(`<span class="small muted mono ellipsis" style="max-width:100%" title="${esc(status.config_path)}">${esc(status.config_path)}</span>`));
     };
-    servers.innerHTML = '<div style="padding:6px 0"><span class="spinner"></span></div>';
-    try { await draw(); } catch (e) { servers.replaceChildren(errorNotice(e)); }
+    logs.innerHTML = '<div style="padding:6px 0"><span class="spinner"></span></div>';
+    try { await draw(); } catch (e) { logs.replaceChildren(errorNotice(e)); }
   },
 
   async code(body) {
@@ -512,8 +501,6 @@ const RENDER = {
   import(body) { renderImport(body); },
 
   memory: renderMemory,
-
-  skills: renderSkills,
 
   desktop(body) {
     body.appendChild(h(`<h3>${t('s_desktop')}</h3>`));
@@ -644,129 +631,3 @@ const RENDER = {
     body.appendChild(row(t('welcome_title'), '', ob));
   },
 };
-
-/** A server's card; `redraw(status?)` draws the list again, `status` is the mcp_status reply it came from. */
-function serverCard(s, redraw, status) {
-  const disabled = (store.settings.disabled_mcp_servers || []).includes(s.name) || s.status === 'disabled';
-  const sub = `${esc(s.transport || '')}${s.server_info && s.server_info.serverInfo ? ' · ' + esc(s.server_info.serverInfo.title || s.server_info.serverInfo.name || '') + ' ' + esc(s.server_info.serverInfo.version || '') : ''}${s.tools.length ? ' · ' + t(s.tools.length === 1 ? 'tools_count_one' : 'tools_count', { n: s.tools.length }) : ''}`;
-  // (a long name or line is cut short, all of it in its tooltip)
-  const card = h(`<div class="server"><div class="head">${iconHtml(s.server_info?.serverInfo?.icons, 16, 'plug')}<div class="grow"><div class="ellipsis" style="font-weight:600" title="${esc(s.name)}">${esc(s.name)}</div>
-    <div class="small muted ellipsis" title="${sub}">${sub}</div></div>
-    <span class="st ${esc(s.status)}">${esc(t('st_' + s.status))}</span>
-    ${s.transport === 'http' ? `<button class="icon-btn sm" data-a="edit" title="${esc(t('edit'))}" aria-label="${esc(t('edit'))}">${icon('edit', 15)}</button><button class="icon-btn sm" data-a="remove" title="${esc(t('cc_remove'))}" aria-label="${esc(t('cc_remove'))}">${icon('trash', 15)}</button>` : ''}
-    <label class="switch" title="${esc(t('enabled'))}"><input type="checkbox" aria-label="${esc(t('enabled'))} · ${esc(s.name)}" ${disabled ? '' : 'checked'}><span class="track"></span></label></div></div>`);
-  if (s.transport === 'http') {
-    card.querySelector('[data-a=edit]').onclick = () => connectorDialog(status, redraw, s.name);
-    card.querySelector('[data-a=remove]').onclick = () => removeConnector(status, s, redraw).catch(errorToast);
-  }
-  card.querySelector('input').addEventListener('change', (e) => {
-    const set = new Set(store.settings.disabled_mcp_servers || []);
-    if (e.target.checked) set.delete(s.name); else set.add(s.name);
-    save({ disabled_mcp_servers: [...set] });
-    setTimeout(redraw, 1500);
-  });
-  // (a server waiting for a sign-in says so in its badge and its Sign in button)
-  if (s.error && s.status !== 'needs_auth') card.appendChild(errorNotice(s.error_info || s.error)).style.margin = '10px 0 0';
-  card.appendChild(oauthControls(s, redraw));
-  if (s.tools.length) card.appendChild(toolPolicies(s));
-  if (s.logs && s.logs.length) {
-    const lb = h(`<button class="btn sm ghost" style="margin-top:6px">${t('logs')}</button>`);
-    const logs = h(`<div class="logs hidden">${esc(s.logs.join('\n'))}</div>`);
-    lb.onclick = () => logs.classList.toggle('hidden');
-    card.append(lb, logs);
-  }
-  return card;
-}
-
-// which tool groups of which server are open ("server/group"), while Settings is open
-const openGroups = new Map();
-
-/** A dropdown of the tool policies for `name` (what it sets), showing `get()` ('mixed' when a
- *  group's tools differ); `pick(p)` sets one. `sync()` shows the value again. */
-function policyButton(name, get, pick) {
-  const b = h(`<button class="policy-btn" aria-haspopup="menu" aria-expanded="false"><span class="pv"></span>${icon('chevDown', 14)}</button>`);
-  b.sync = () => {
-    const v = get();
-    b.dataset.p = v;
-    b.firstChild.textContent = t('policy_' + v);
-    b.setAttribute('aria-label', `${name}: ${t('policy_' + v)}`);
-  };
-  b.onclick = () => showMenu(b, ['ask', 'allow', 'deny'].map((p) => ({ label: t('policy_' + p), checked: p === get(), onClick: () => pick(p) })), { placement: 'bottom-end', width: 160 });
-  b.sync();
-  return b;
-}
-
-/** Server `s`'s tools in two folding groups (read-only, write/delete), each and the whole server set with one choice. */
-function toolPolicies(s) {
-  // what this card has set, ahead of the saved settings coming back
-  const pols = { ...(store.settings.tool_policies || {}) };
-  const ctls = [];
-  const set = async (tools, p, bulk) => {
-    if (bulk && groupPolicy(pols, s.name, tools) === p) return;
-    if (bulk && p === 'allow' && tools.some((x) => toolGroup(x) === 'write')
-      && !(await confirmDialog(t(tools.length === 1 ? 'policy_allow_confirm_one' : 'policy_allow_confirm', { n: tools.length, server: s.name }), { okLabel: t('policy_allow') }))) return;
-    // one patch of just these tools: the backend merges per tool, so an "always allow"
-    // given meanwhile from a prompt isn't overwritten
-    const patch = policyPatch(s.name, tools, p);
-    Object.assign(pols, patch);
-    save({ tool_policies: patch });
-    for (const c of ctls) c.sync();
-  };
-  const control = (name, tools, bulk) => {
-    const b = policyButton(name, () => (bulk ? groupPolicy(pols, s.name, tools) : toolPolicy(pols, s.name, tools[0])), (p) => set(tools, p, bulk));
-    ctls.push(b);
-    return b;
-  };
-  const box = h('<div class="tool-groups"></div>');
-  const groups = ['read', 'write'].map((g) => [g, s.tools.filter((x) => toolGroup(x) === g)]).filter(([, tools]) => tools.length);
-  if (groups.length > 1) {
-    const all = h(`<div class="tg-head"><span class="tg-name">${esc(t('tg_all'))} <span class="tg-n">${s.tools.length}</span></span></div>`);
-    all.appendChild(control(t('tg_all'), s.tools, true));
-    box.appendChild(all);
-  }
-  for (const [g, tools] of groups) {
-    const key = `${s.name}/${g}`;
-    const name = t('tg_' + g);
-    const open = openGroups.get(key) ?? (g === 'write' || s.tools.length <= 8);
-    const el = h(`<div class="tool-group" data-g="${g}"><div class="tg-head"><button class="tg-name" aria-expanded="${open}">${esc(name)} <span class="tg-n">${tools.length}</span>${icon('chevRight', 14)}</button></div><div class="tg-body${open ? '' : ' hidden'}"></div></div>`);
-    const toggle = el.querySelector('.tg-name');
-    const body = el.querySelector('.tg-body');
-    toggle.onclick = () => {
-      const now = body.classList.toggle('hidden') === false;
-      toggle.setAttribute('aria-expanded', String(now));
-      openGroups.set(key, now);
-    };
-    el.firstChild.appendChild(control(name, tools, true));
-    for (const tool of tools) {
-      const r = h(`<div class="tool-policy">${toolLabelHtml(tool)}</div>`);
-      r.appendChild(control(tool.title || tool.name, [tool], false));
-      body.appendChild(r);
-    }
-    box.appendChild(el);
-  }
-  return box;
-}
-
-function editConfig(status, redraw) {
-  const ta = h(`<textarea class="textarea code" spellcheck="false" style="height:52vh"></textarea>`);
-  // a file that doesn't parse is opened as it is, to be fixed, never
-  // replaced by the empty config it reads as
-  ta.value = status.config_text ?? JSON.stringify(status.config, null, 2);
-  const example = `{
-  "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"]
-    },
-    "remote-example": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer …" } }
-  }
-}`;
-  const body = h('<div></div>');
-  if (status.config_problem) body.appendChild(h(`<div class="notice error" style="margin:0 0 10px">${icon('alert', 15)}<div class="grow small">${esc(status.config_problem)}</div></div>`));
-  body.append(ta, h(`<details class="help"><summary>${esc(t('example'))}</summary><pre class="mono" style="white-space:pre-wrap">${esc(example)}</pre></details>`));
-  const saveB = button(t('save_restart'), 'primary', async () => {
-    try { const r = await call('mcp_save_config', { config: ta.value }); toast(t('config_saved')); m.close(); redraw(r); } catch (e) { errorToast(e); }
-  });
-  const m = modal({ title: 'claude_desktop_config.json', body, footer: [button(t('cancel'), '', () => m.close()), saveB], wide: true, cls: 'tall' });
-  m.el.style.height = 'auto';
-}

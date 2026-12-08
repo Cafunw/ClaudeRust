@@ -1,13 +1,11 @@
-// The skill library (skill_library.rs): the Library view of Settings → Skills (search, categories, Add / Update /
-// Remove; Add downloads the skill only then, checked against its listed hashes, and shows the trust prompt for
-// exactly what was downloaded), the trust prompt's markup the Skills page shares, the permission card for a skill
-// Claude wants to add, and the row a skill Claude added leaves in the transcript, with Remove.
-import { t, currentLanguage } from './i18n.js';
+// The skill library (skill_library.rs): what the Plugins page shows of its entries (their language, search, state),
+// the trust prompt for exactly what Add downloaded (checked against its listed hashes), whose markup installing a
+// skill from a file shares, the permission card for a skill Claude wants to add, and the row a skill Claude added
+// leaves in the transcript, with Remove.
+import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { call } from './api.js';
-import { esc, h, modal, button, toast, errorToast, confirmDialog, humanSize, hasWords } from './util.js';
-import { notRegistered } from './optional_cmd.js';
-import { errorText } from './neterr.js';
+import { esc, h, modal, button, toast, errorToast, confirmDialog, humanSize } from './util.js';
 
 export const SKILL_SERVER = 'skill_library';
 
@@ -40,19 +38,11 @@ export function trustHtml(p, place = '') {
     ${p.target ? `<p class="small muted mono" style="margin:8px 0 0;word-break:break-all">${esc(p.target)}</p>` : ''}</div>`;
 }
 
-// ---- the Library view
-
 /** Entry `e` as the Library shows it: its description and category in language `lang`. */
 export function localizeSkill(e, lang) {
   const d = e.description;
   const description = typeof d === 'string' ? d : (d && (d[lang] || d.en)) || '';
   return { ...e, description, categoryLabel: t('sl_cat_' + e.category) };
-}
-
-/** Entries whose name, description (the person's language, or the skill's own) or category hold every word of `q`
- *  (any case, Turkish İ/ı too), in `category` when one is picked. */
-export function filterLibrary(list, q, category = '') {
-  return list.filter((e) => (!category || e.category === category) && hasWords(`${e.name} ${e.description} ${e.about || ''} ${e.categoryLabel}`, q));
 }
 
 /** What entry `e`'s card says and offers: `action` 'add' | 'update' | 'added' | 'taken', the `label` of its button
@@ -66,7 +56,7 @@ export function entryStatus(e) {
 
 /** The trust prompt for download `p` (skill_library_download's reply): Add installs exactly that (`done(skill)`
  *  after), Cancel or closing it deletes the download. A failure goes to `failed(error)`. */
-function trustDialog(p, done, failed) {
+export function trustDialog(p, done, failed) {
   let added = false;
   const ok = button(t(p.update ? 'sl_update' : 'sl_add'), 'primary', async () => {
     ok.disabled = true;
@@ -83,86 +73,6 @@ function trustDialog(p, done, failed) {
     onClose: () => { if (!added) call('skill_library_discard', { path: p.path }).catch(() => {}); },
   });
   return m;
-}
-
-/** The Library in `root`; `changed()` after a skill was added, updated or removed (the installed list redraws). */
-export async function renderLibrary(root, changed = () => {}) {
-  root.replaceChildren(h(`<p class="small muted" style="margin:0 0 12px">${esc(t('sl_desc'))}</p>`));
-  const search = h(`<div class="search-box sk-filter">${icon('search', 15)}<input class="input" type="search" placeholder="${esc(t('sl_search'))}" aria-label="${esc(t('sl_search'))}"></div>`);
-  const input = search.querySelector('input');
-  const cats = h(`<div class="cd-cats" role="group" aria-label="${esc(t('cd_categories'))}"></div>`);
-  const out = h('<div class="cd-list sl-list" role="list" aria-live="polite"></div>');
-  root.append(search, cats, out);
-  let list = null;
-  let category = '';
-  let busy = null; // the id being downloaded
-  const errors = {};
-  const load = async () => { list = (await call('skill_library')).map((e) => localizeSkill(e, currentLanguage())); };
-  out.innerHTML = '<div style="padding:6px 0"><span class="spinner"></span></div>';
-  try { await load(); } catch (e) {
-    out.replaceChildren(h(`<div class="empty-state" style="padding:30px">${esc(notRegistered(e) ? t('sl_unavailable') : errorText(e))}</div>`));
-    return;
-  }
-  for (const c of ['', ...new Set(list.map((e) => e.category))]) {
-    const b = h(`<button class="chip" aria-pressed="${!c}">${esc(c ? t('sl_cat_' + c) : t('cd_all'))}</button>`);
-    b.onclick = () => {
-      category = c;
-      cats.querySelectorAll('.chip').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      draw();
-    };
-    cats.appendChild(b);
-  }
-  const after = async () => { await load().catch(errorToast); draw(); changed(); };
-
-  const add = async (e) => {
-    busy = e.id;
-    delete errors[e.id];
-    draw();
-    let p;
-    try { p = await call('skill_library_download', { id: e.id }); } catch (err) {
-      busy = null;
-      errors[e.id] = errorText(err);
-      draw();
-      return;
-    }
-    busy = null;
-    draw();
-    trustDialog(p, async (s) => { toast(t(p.update ? 'sl_updated_toast' : 'sl_added_toast', { name: (s && s.name) || e.name })); await after(); }, (err) => { errors[e.id] = errorText(err); draw(); });
-  };
-  const remove = async (e) => {
-    if (!(await confirmDialog(t('sk_remove_confirm', { name: e.name }), { okLabel: t('sk_remove') }))) return;
-    try { await call('skill_library_remove', { id: e.id }); toast(t('sk_removed', { name: e.name })); } catch (err) { errors[e.id] = errorText(err); }
-    await after();
-  };
-
-  const draw = () => {
-    out.replaceChildren();
-    const shown = filterLibrary(list, input.value, category);
-    if (!shown.length) out.appendChild(h(`<div class="empty-state" role="status" style="padding:30px">${esc(t('sl_none'))}</div>`));
-    for (const e of shown) {
-      const st = entryStatus(e);
-      const right = busy === e.id
-        ? `<span class="small muted" role="status"><span class="spinner"></span> ${esc(t('sl_downloading'))}</span>`
-        : st.action === 'add' || st.action === 'update'
-          ? `<button class="btn sm primary" data-a="add" ${busy ? 'disabled' : ''} aria-label="${esc(st.label)}: ${esc(e.name)}">${esc(st.label)}</button>`
-          : `<span class="${st.action === 'added' ? 'st connected' : 'small muted'}">${esc(st.label)}</span>`;
-      const card = h(`<div class="server" role="listitem" data-id="${esc(e.id)}"><div class="head">${icon('book', 16)}<div class="grow" style="min-width:0">
-        <div style="font-weight:600">${esc(e.name)} <span class="cd-cat">${esc(e.categoryLabel)}</span>${st.action === 'update' ? ` <span class="cd-cat">${esc(t('sl_update_available'))}</span>` : ''}</div>
-        <div class="small">${esc(e.description)}</div>
-        <div class="small muted">${esc(entryFacts(e))} · ${esc(t('sl_files', { n: e.files }))} · ${esc(humanSize(e.size || 0))}</div>
-        ${errors[e.id] ? `<div class="small" role="alert" style="color:var(--danger);margin-top:4px">${esc(errors[e.id])}</div>` : ''}</div>
-        <button class="btn sm ghost" data-a="source">${esc(t('sl_source'))}</button>${right}
-        ${st.remove ? `<button class="icon-btn sm" data-a="remove" title="${esc(t('sk_remove'))}" aria-label="${esc(t('sk_remove'))}: ${esc(e.name)}">${icon('trash', 15)}</button>` : ''}</div></div>`);
-      card.querySelector('[data-a=source]').onclick = () => call('open_external', { url: e.homepage }).catch(errorToast);
-      const a = card.querySelector('[data-a=add]');
-      if (a) a.onclick = () => add(e);
-      const r = card.querySelector('[data-a=remove]');
-      if (r) r.onclick = () => remove(e);
-      out.appendChild(card);
-    }
-  };
-  input.addEventListener('input', draw);
-  draw();
 }
 
 // ---- Claude's tools in the transcript

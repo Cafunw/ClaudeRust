@@ -122,18 +122,22 @@ registerCommand({
   },
 });
 
-// /mcp: the CLI's own servers and their state on the account; the app's in Settings otherwise
+// /mcp: the CLI's own servers and their state on the account; the app's on the Plugins page otherwise
 registerCommand({
   name: 'mcp',
   description: () => t('cmd_mcp'),
   hint: '[reconnect|enable|disable <server>]',
-  run: (args, ctx) => (onCli(ctx) ? `/mcp ${args}`.trim() : emit('open-settings', 'developer')),
+  run: (args, ctx) => (onCli(ctx) ? `/mcp ${args}`.trim() : emit('navigate', { name: 'plugins', params: { filter: 'connectors' } })),
 });
 
 // pages of Settings
-for (const [name, tab] of [['theme', 'appearance'], ['skills', 'skills'], ['keybindings', 'shortcuts'], ['login', 'account'], ['logout', 'account']]) {
+for (const [name, tab] of [['theme', 'appearance'], ['keybindings', 'shortcuts'], ['login', 'account'], ['logout', 'account']]) {
   registerCommand({ name, description: () => t(`cmd_${name}`), run: () => { emit('open-settings', tab); } });
 }
+
+// the Plugins page: everything that extends Claude; /skills with the skills shown
+registerCommand({ name: 'plugins', description: () => t('cmd_plugins'), run: () => { emit('navigate', { name: 'plugins' }); } });
+registerCommand({ name: 'skills', description: () => t('cmd_skills'), run: () => { emit('navigate', { name: 'plugins', params: { filter: 'skills' } }); } });
 
 registerCommand({ name: 'resume', aliases: ['continue'], description: () => t('cmd_resume'), run: (_a, ctx) => { emit('navigate', { name: ctx.kind === 'code' ? 'sessions' : 'chats' }); } });
 registerCommand({ name: 'artifacts', description: () => t('cmd_artifacts'), run: () => { emit('navigate', { name: 'artifacts' }); } });

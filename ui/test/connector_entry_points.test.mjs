@@ -34,19 +34,20 @@ test('a menu draws a line only between groups (the tools menu of a Code session 
   assert.match(util, /if \(el\.lastElementChild && el\.lastElementChild\.matches\('\.menu-sep'\)\) el\.lastElementChild\.remove\(\);\n\s+document\.body\.appendChild\(el\);/);
 });
 
-test('the tools menu puts them after the servers, the directory opening from the chat', () => {
+test('the tools menu puts them after the servers, adding and managing them on the Plugins page', () => {
   const s = source('../js/composer.js');
-  assert.match(s, /items\.push\(\.\.\.connectorItems\(ccCode, store\.mcpServers, addConnectors, \(\) => emit\('open-settings', 'developer'\)\)\);/);
-  assert.match(s, /await openDirectory\(await call\('mcp_status'\)/);
+  assert.match(s, /items\.push\(\.\.\.connectorItems\(ccCode, store\.mcpServers, addConnectors, \(\) => emit\('navigate', \{ name: 'plugins', params: \{ filter: 'connectors' \} \}\)\)\);/);
+  assert.match(s, /function addConnectors\(\) \{\n\s+emit\('navigate', \{ name: 'plugins', params: \{ section: 'connectors' \} \}\);/);
 });
 
-test('Settings → Developer leads with three ways to add a server; the rest is under ⋯', () => {
+test('Settings → Developer keeps the configuration file and the logs, and leads to the Plugins page for the rest', () => {
   const s = source('../js/settings.js');
-  const page = s.slice(s.indexOf('  async developer(body) {'), s.indexOf('  async code(body) {'));
-  const lead = page.slice(page.indexOf('actions.append('), page.indexOf('const more'));
-  assert.deepEqual([...lead.matchAll(/button\(t\('(\w+)'\), '(\w*)'/g)].map((m) => `${m[1]}${m[2] ? ':' + m[2] : ''}`), ['cd_title:primary', 'cc_title', 'ed_title']);
-  assert.match(page, /aria-haspopup="menu" title="\$\{esc\(t\('more_actions'\)\)\}" aria-label="\$\{esc\(t\('more_actions'\)\)\}"/);
-  const menu = page.slice(page.indexOf('more.onclick'), page.indexOf('actions.appendChild(more)'));
-  assert.deepEqual([...menu.matchAll(/label: t\('(\w+)'\)/g)].map((m) => m[1]), ['install_extension', 'edit_config', 'open_file', 'reload', 'import_claude']);
-  assert.doesNotMatch(page, /actions\.appendChild\(button\(/, 'no more rows of equal buttons');
+  const page = s.slice(s.indexOf('  async developer(body, tab) {'), s.indexOf('  async code(body) {'));
+  assert.match(page, /<button class="btn sm primary" data-a="plugins">\$\{esc\(t\('pl_open'\)\)\}<\/button>/);
+  assert.match(page, /onclick = \(\) => \{ tab\.close\(\); emit\('navigate', \{ name: 'plugins' \}\); \};/);
+  const lead = page.slice(page.indexOf('actions.replaceChildren('), page.indexOf('logs.replaceChildren();'));
+  assert.deepEqual([...lead.matchAll(/button\(t\('(\w+)'\)/g)].map((m) => m[1]), ['edit_config', 'open_file', 'reload', 'import_claude']);
+  assert.match(page, /d\.appendChild\(serverLogs\(s\)\);/, 'each server\'s logs');
+  assert.doesNotMatch(page, /connectorDialog|openDirectory|installExtension|toolPolicies/, 'adding and managing servers is the Plugins page\'s');
+  assert.doesNotMatch(s, /\['skills', 'book', 'sk_title'\]/, 'no Skills tab: the Plugins page has them');
 });

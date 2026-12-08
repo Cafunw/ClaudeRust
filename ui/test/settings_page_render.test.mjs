@@ -1,6 +1,6 @@
 // npm run test:ui — Settings pages: every page renders into its own container
-// (a slow page never draws into the next one), Skills shows the folder picked
-// last, and an outside edit of the MCP config is announced.
+// (a slow page never draws into the next one), the Plugins page shows the folder
+// picked last, and an outside edit of the MCP config is announced.
 import './stub_globals.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,13 +17,13 @@ test('each Settings page renders into a container of its own, replaced when anot
   assert.doesNotMatch(show, /RENDER\[id\]\(body/);
 });
 
-test('Settings → Skills shows the list of the folder picked last, not of a slower earlier pick', () => {
-  const src = read('../js/skills_page.js');
-  const draw = src.slice(src.indexOf('const draw = async () => {'), src.indexOf('actions.append('));
-  assert.match(draw, /const mine = \+\+drawn;/);
-  // both ways out of the await (a list, an error) check that no newer draw started meanwhile
-  assert.equal(draw.match(/if \(mine !== drawn\) return;/g).length, 2);
-  assert.ok(draw.indexOf('if (mine !== drawn) return;') < draw.indexOf('list.replaceChildren('));
+test('the Plugins page shows the skills of the folder picked last, not of a slower earlier pick', () => {
+  const src = read('../js/plugins_page.js');
+  const load = src.slice(src.indexOf('function load(each'), src.indexOf('/** The installed plugins'));
+  assert.match(load, /const mine = \+\+loads;/);
+  // every answer (a value, an error) is kept only when no newer load started meanwhile
+  assert.match(load, /const keep = \(k, v\) => \{ if \(mine === loads\) \{ data\[k\] = v; each\(k\); \} \};/);
+  assert.match(load, /p\.then\(\(v\) => keep\(k, v\), \(e\) => keep\(k, \{ error: e \}\)\)/);
 });
 
 test('an outside edit of the MCP config is announced, in both languages', () => {

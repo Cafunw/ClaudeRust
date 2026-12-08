@@ -1,34 +1,32 @@
-// npm run test:ui — the connector directory's entries are told apart at a glance without shipping
-// anyone's logo (ui/js/connector_directory.js): a monogram tile in one of eight colours per name,
+// npm run test:ui — a plugin with no logo of its own is told apart at a glance without shipping anyone's logo:
+// a tile with its name's initial in one of eight colours per name (ui/js/plugins_model.js, connector_directory.js),
 // readable (WCAG AA) in the light and the dark theme (ui/css/app.css .cd-tile).
 import './stub_globals.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { monogram, tileColor, TILE_COLORS } from '../js/connector_directory.js';
+import { tileColor, TILE_COLORS } from '../js/connector_directory.js';
+import { initial } from '../js/plugins_model.js';
 import { contrast } from '../e2e/contrast.mjs';
 import { source } from './source.mjs';
 
 const DIRECTORY = JSON.parse(readFileSync(new URL('../../src-tauri/src/connector_directory.json', import.meta.url), 'utf8'));
 
-test('a monogram: two words’ initials, a single word’s capitals, else its first two letters', () => {
-  assert.equal(monogram('GitHub'), 'GH');
-  assert.equal(monogram('Google Drive'), 'GD');
-  assert.equal(monogram('monday.com'), 'MC');
-  assert.equal(monogram('Linear'), 'Li');
-  assert.equal(monogram('Context7'), 'Co');
-  assert.equal(monogram('Çiçek'), 'Çi');
-  assert.equal(monogram(''), '?');
+test("a tile shows the name's first letter or digit, as a capital", () => {
+  assert.equal(initial('GitHub'), 'G');
+  assert.equal(initial('monday.com'), 'M');
+  assert.equal(initial('  (beta) tools'), 'B', 'past what is no letter');
+  assert.equal(initial('7zip'), '7');
+  assert.equal(initial('çiçek'), 'Ç');
+  assert.equal(initial('ıslak'), 'I');
+  assert.equal(initial(''), '?');
 });
 
-test('every entry gets a tile, the same one every time, and the tiles of all entries differ', () => {
-  const tiles = DIRECTORY.map((c) => `${monogram(c.name)}/${tileColor(c.name)}`);
+test('every entry gets a tile, the same one every time, in every colour', () => {
   assert.deepEqual(DIRECTORY.map((c) => tileColor(c.name)), DIRECTORY.map((c) => tileColor(c.name)));
   assert.ok(DIRECTORY.every((c) => tileColor(c.name) >= 0 && tileColor(c.name) < TILE_COLORS));
-  // every colour is used, and nearly no two entries look the same
+  // every colour is used
   assert.equal(new Set(DIRECTORY.map((c) => tileColor(c.name))).size, TILE_COLORS);
-  const same = tiles.length - new Set(tiles).size;
-  assert.ok(same <= 2, `${same} entries share a tile with another`);
 });
 
 test('each tile colour is readable in both themes', () => {

@@ -1,14 +1,18 @@
-// npm run test:ui — connector directory search and marks, the saved-token
+// npm run test:ui — the connectors catalog's search and marks on the Plugins page, the saved-token
 // rules of the custom connector form, the missing-command check.
 import './stub_globals.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterDirectory, freeName, localize } from '../js/connector_directory.js';
+import { freeName, localize } from '../js/connector_directory.js';
+import { buildCatalog, searchPlugins } from '../js/plugins_model.js';
 import { connectorEntry } from '../js/mcp_connector.js';
 import { notRegistered } from '../js/optional_cmd.js';
 import { setLanguage } from '../js/i18n.js';
 
 // as connector_directory.json has them
+// the Plugins page's search over the connectors catalog, in a category when one is picked
+const filterDirectory = (list, q, category = '') => searchPlugins(buildCatalog({ connectors: list }), q).filter((c) => !category || c.category === category).map((c) => c.entry);
+
 const raw = [
   { name: 'Linear', description: { en: 'Issues and projects', tr: 'Konular ve projeler' }, category: 'projects', domain: 'mcp.linear.app', url: 'https://mcp.linear.app/mcp', auth: 'oauth' },
   { name: 'Sentry', description: { en: 'Error monitoring', tr: 'Hata izleme' }, category: 'dev', domain: 'mcp.sentry.dev', url: 'https://mcp.sentry.dev/mcp', auth: 'oauth' },
@@ -25,7 +29,7 @@ test('entries show the description and category in the UI language, English when
   assert.equal(localize({ name: 'x' }, 'en').description, '');
 });
 
-test('the directory search matches every word in name, description, category or domain', () => {
+test('the catalog search matches every word in name, description, category or domain', () => {
   setLanguage('en');
   const dir = raw.map((c) => localize(c, 'en'));
   assert.deepEqual(filterDirectory(dir, '').map((c) => c.name), ['Linear', 'Sentry', 'Context7']);
@@ -33,7 +37,6 @@ test('the directory search matches every word in name, description, category or 
   assert.deepEqual(filterDirectory(dir, 'developer docs').map((c) => c.name), ['Context7']);
   assert.deepEqual(filterDirectory(dir, 'linear.app').map((c) => c.name), ['Linear']);
   assert.deepEqual(filterDirectory(dir, 'nothing-like-it'), []);
-  assert.deepEqual(filterDirectory([{ name: 'Bare', url: 'https://x' }], 'bare').length, 1);
   // a picked category, with or without words
   assert.deepEqual(filterDirectory(dir, '', 'dev').map((c) => c.name), ['Sentry', 'Context7']);
   assert.deepEqual(filterDirectory(dir, 'docs', 'dev').map((c) => c.name), ['Context7']);

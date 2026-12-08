@@ -1,7 +1,7 @@
 // What the app shows of an MCP server or tool besides its name: the server's icon (MCP 2025-11-25
 // icons, kept to data: and https: images by mcp.rs icons_of), a tool's title and description, and
-// the hints its server gives about it (read-only, destructive). Used by the server cards in
-// Settings → Developer and by the permission card of a tool call.
+// the hints its server gives about it (read-only, destructive). Used by a server's detail on
+// the Plugins page and by the permission card of a tool call.
 import { t } from './i18n.js';
 import { esc } from './util.js';
 import { icon } from './icons.js';

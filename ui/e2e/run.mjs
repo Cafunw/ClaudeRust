@@ -166,7 +166,9 @@ try {
     await sleep(1000);
   }
   console.log(`The dev copy is up after ${Math.round((Date.now() - t0) / 1000)} s; ${browserFlag()}; running the tests.`);
-  const files = fs.readdirSync(path.join(root, 'ui', 'e2e')).filter((f) => f.endsWith('.test.mjs')).map((f) => path.join('ui', 'e2e', f));
+  // CLAUDERUST_E2E_ONLY=plugins,smoke runs only the files whose names hold one of those words (all of them when unset)
+  const only = (process.env.CLAUDERUST_E2E_ONLY || '').split(',').map((w) => w.trim()).filter(Boolean);
+  const files = fs.readdirSync(path.join(root, 'ui', 'e2e')).filter((f) => f.endsWith('.test.mjs') && (!only.length || only.some((w) => f.includes(w)))).map((f) => path.join('ui', 'e2e', f));
   // CLAUDERUST_E2E_REQUIRED: a test that would skip fails instead
   code = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], { cwd: root, stdio: 'inherit', env: { ...process.env, CLAUDERUST_E2E_REQUIRED: '1', CLAUDERUST_E2E_PORT: String(PORT), CLAUDERUST_SKILL_LIBRARY: skillLibrary } }).status ?? 1;
 } catch (e) {

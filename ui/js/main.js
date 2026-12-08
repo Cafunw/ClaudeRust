@@ -43,6 +43,7 @@ import './artifact_files.js';
 import { renderProjects, renderProject, refreshProjects } from './projects.js';
 import { renderCode, renderChats, renderSessions } from './code.js';
 import { openSettings } from './settings.js';
+import { renderPlugins } from './plugins_page.js';
 import { openSearch } from './search.js';
 import { renderOnboarding } from './onboarding.js';
 import { linkTarget } from './deeplink.js';
@@ -104,6 +105,7 @@ async function navigate({ name, params = {} }) {
       case 'artifacts': await artifacts.renderGallery(view); break;
       case 'code': await renderCode(view, params); break;
       case 'sessions': await renderSessions(view); break;
+      case 'plugins': await renderPlugins(view, params); break;
       default: renderNewChat(view, params); store.route = { name: 'new', params };
     }
   } catch (e) {

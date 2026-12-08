@@ -56,7 +56,7 @@ const ACCOUNT = { kind: 'code', engine: 'claude-code', conversationId: 'c1', cwd
 const API = { kind: 'code', engine: 'builtin', conversationId: 'c1', cwd: '/w' };
 const CHAT = { kind: 'chat', engine: 'builtin', conversationId: 'c2' };
 
-const ADDED = ['rename', 'branch', 'copy', 'export', 'diff', 'plan', 'fast', 'config', 'mcp', 'theme', 'skills', 'keybindings', 'login', 'logout', 'resume', 'artifacts'];
+const ADDED = ['rename', 'branch', 'copy', 'export', 'diff', 'plan', 'fast', 'config', 'mcp', 'theme', 'skills', 'plugins', 'keybindings', 'login', 'logout', 'resume', 'artifacts'];
 const CLI_ONLY = ['goal', 'loop', 'code-review', 'simplify', 'security-review', 'batch', 'deep-research', 'debug', 'insights', 'output-style', 'list-agents', 'reload-skills', 'reload-plugins'];
 
 test('each added command has its own one-line description in English and in Turkish', () => {
@@ -150,12 +150,15 @@ test('what each command resolves to on the account engine and on the API engine'
     assert.deepEqual(await handle('/artifacts', ctx), { handled: true });
   }
   const opened = (p) => events.filter(([n]) => n === 'open-settings').map(([, tab]) => tab);
-  assert.deepEqual(opened(), ['code', 'code', 'appearance', 'skills', 'account', 'code', 'code', 'appearance', 'skills', 'account']);
-  assert.deepEqual(events.filter(([n]) => n === 'navigate').map(([, p]) => p.name), ['sessions', 'artifacts', 'sessions', 'artifacts']);
+  assert.deepEqual(opened(), ['code', 'code', 'appearance', 'account', 'code', 'code', 'appearance', 'account']);
+  // /skills shows the Plugins page's skills
+  assert.deepEqual(events.filter(([n]) => n === 'navigate').map(([, p]) => [p.name, (p.params || {}).filter]), [['plugins', 'skills'], ['sessions', undefined], ['artifacts', undefined], ['plugins', 'skills'], ['sessions', undefined], ['artifacts', undefined]]);
   events.length = 0;
   assert.deepEqual(await handle('/mcp', api), { handled: true });
   assert.deepEqual(await handle('/config theme=dark', api), { handled: true }, 'Settings, and a word on why');
-  assert.deepEqual(opened(), ['developer', 'code']);
+  // /mcp: the Plugins page's connectors
+  assert.deepEqual(opened(), ['code']);
+  assert.deepEqual(events.filter(([n]) => n === 'navigate').map(([, p]) => [p.name, p.params.filter]), [['plugins', 'connectors']]);
   assert.match(toasts.at(-1), /^\/config key=value needs Claude Code/);
   assert.deepEqual(await handle('/context', { ...CHAT, engine: 'claude-code', conversationId: null }), { keep: true }, 'a chat on the account: the app\'s view, which needs a session');
   // /plan sets the mode and sends the task in it; /fast is the model menu's switch

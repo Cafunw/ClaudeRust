@@ -10,7 +10,6 @@ import { store, modelInfo, emit, rememberModel, rememberEffort } from './store.j
 import { $, esc, h, showMenu, closeMenu, autoGrow, fileToBase64, attachmentSub, errorToast, toast, modal, button } from './util.js';
 import { hookPreview } from './attachment_preview.js';
 import { expandTemplate, templateForm } from './mcp_resources.js';
-import { openDirectory } from './connector_directory.js';
 import { suggestion, suggestionsOn, takesSuggestion } from './prompt_suggest.js';
 import { announce } from './a11y.js';
 
@@ -87,9 +86,9 @@ export function attachmentError(e, name) {
   return t(`atterr_${kind}`, { name: n ? `“${n}”` : t('atterr_file') });
 }
 
-/** The connector directory, from the tools menu: a server added there is in the next menu. */
-async function addConnectors() {
-  try { await openDirectory(await call('mcp_status'), (st) => { if (st && st.servers) store.mcpServers = st.servers; }); } catch (e) { errorToast(e); }
+/** The connectors catalog of the Plugins page, from the tools menu: a server added there is in the next menu. */
+function addConnectors() {
+  emit('navigate', { name: 'plugins', params: { section: 'connectors' } });
 }
 
 /** The tools menu's way to connectors (`servers`: those configured; none for a Claude Code session, whose CLI has its own). */
@@ -560,7 +559,7 @@ export function createComposer(opts) {
           { label: t('tool_access_all'), sub: t('tool_access_all_d'), checked: !deferred, onClick: () => { persist({ tool_access: 'all' }); toast(t('tool_access_set_all')); } });
       }
     }
-    items.push(...connectorItems(ccCode, store.mcpServers, addConnectors, () => emit('open-settings', 'developer')));
+    items.push(...connectorItems(ccCode, store.mcpServers, addConnectors, () => emit('navigate', { name: 'plugins', params: { filter: 'connectors' } })));
     showMenu(anchor, items, { placement: 'top-start', width: 280 });
   }
 

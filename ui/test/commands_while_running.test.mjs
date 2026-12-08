@@ -38,7 +38,7 @@ function backend(fn) {
 
 // they only change or show something: at once, even while a reply runs
 const NOW = ['auto-compact', 'model', 'effort', 'fast', 'ultracode', 'permissions', 'theme', 'skills', 'keybindings', 'login', 'logout', 'config',
-  'mcp', 'context', 'cost', 'usage', 'budget', 'rename', 'copy', 'export', 'diff', 'terminal', 'changes', 'tasks', 'workflows', 'artifacts',
+  'mcp', 'context', 'cost', 'usage', 'budget', 'rename', 'copy', 'export', 'diff', 'terminal', 'changes', 'tasks', 'workflows', 'artifacts', 'plugins',
   'resume', 'help', 'shortcuts', 'todos', 'hooks', 'memory', 'watch', 'schedule', 'doctor'];
 // they send a prompt or can't run during a turn: they wait their turn
 const WAIT = ['compact', 'clear', 'branch', 'plan', 'rewind', 'review', 'tour', 'recap', 'init', 'goal', 'loop', 'code-review', 'simplify',

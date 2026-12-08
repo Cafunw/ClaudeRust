@@ -703,7 +703,7 @@ impl McpServer {
         AppError::Api {
             status: 401,
             kind: "needs_auth".into(),
-            message: format!("MCP server '{}' needs you to sign in (Settings → Developer).", self.name),
+            message: format!("MCP server '{}' needs you to sign in (on the Plugins page).", self.name),
         }
     }
 

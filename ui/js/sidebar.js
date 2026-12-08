@@ -169,9 +169,10 @@ function renderNav() {
   const row = (nav, ic, label, kbd = '') => `<button class="nav-item" data-nav="${nav}" aria-label="${esc(label)}" title="${esc(kbd ? `${label} (${kbd})` : label)}">${icon(ic, 18)}<span class="label">${esc(label)}</span>${kbd ? `<span class="kbd" aria-hidden="true">${kbd}</span>` : ''}</button>`;
   const newKey = keymap.shown('new_chat');
   const findKey = keymap.shown('palette');
+  // (Plugins in both modes: what extends Claude serves chats and sessions alike)
   nav.innerHTML = store.appMode === 'code'
-    ? row('code', 'plus', t('new_session'), newKey) + row('search', 'search', t('sc_search'), findKey) + row('routines', 'clock', t('rt_title'))
-    : row('new', 'plus', t('new_chat'), newKey) + row('search', 'search', t('sc_search'), findKey) + row('projects', 'folder', t('projects')) + row('artifacts', 'layers', t('artifacts'));
+    ? row('code', 'plus', t('new_session'), newKey) + row('search', 'search', t('sc_search'), findKey) + row('routines', 'clock', t('rt_title')) + row('plugins', 'plug', t('pl_title'))
+    : row('new', 'plus', t('new_chat'), newKey) + row('search', 'search', t('sc_search'), findKey) + row('projects', 'folder', t('projects')) + row('artifacts', 'layers', t('artifacts')) + row('plugins', 'plug', t('pl_title'));
   highlight();
 }
 

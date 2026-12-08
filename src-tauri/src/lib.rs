@@ -66,6 +66,7 @@ pub mod shellenv;
 pub mod slash;
 pub mod shells;
 pub mod sidebar_cmds;
+pub mod site_icon;
 pub mod skill_library;
 pub mod skills;
 pub mod state;
@@ -572,6 +573,7 @@ pub fn run() {
             mcp::elicit::mcp_elicit_pending,
             mcp::elicit::mcp_elicit_respond,
             connector_directory::connector_directory,
+            site_icon::site_icon,
             mcp::apps::mcp_app_info,
             mcp::apps::mcp_app_open,
             mcp::apps::mcp_app_call,

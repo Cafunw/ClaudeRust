@@ -162,6 +162,7 @@ async function actionItems(ctx) {
     { title: t('chats'), icon: 'chat', run: () => emit('navigate', { name: 'chats' }) },
     { title: t('projects'), icon: 'folder', run: () => emit('navigate', { name: 'projects' }) },
     { title: t('artifacts'), icon: 'layers', run: () => emit('navigate', { name: 'artifacts' }) },
+    { title: t('pl_title'), icon: 'plug', run: () => emit('navigate', { name: 'plugins' }) },
     { title: t('settings'), icon: 'settings', meta: keymap.shown('settings'), run: () => emit('open-settings') },
     { title: `${t('settings')}: ${t('pal_appearance')}`, icon: 'sun', run: () => emit('open-settings', 'appearance') },
     { title: `${t('settings')}: ${t('s_developer')} / MCP`, icon: 'plug', run: () => emit('open-settings', 'developer') },

@@ -1,4 +1,4 @@
-// npm run test:ui — the skill library (ui/js/skill_library.js): the Library view's search and categories, what each
+// npm run test:ui — the skill library (ui/js/skill_library.js): its search and categories on the Plugins page, what each
 // entry's card says in English and Turkish, the trust prompt and permission card for a downloaded skill, and the row a
 // skill Claude added leaves in the transcript.
 import './stub_globals.mjs';
@@ -6,8 +6,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { source } from './source.mjs';
 import { setLanguage, t } from '../js/i18n.js';
-import { localizeSkill, filterLibrary, entryStatus, takeResult, isSkillTool, skillPermission, trustHtml, entryFacts } from '../js/skill_library.js';
+import { localizeSkill, entryStatus, takeResult, isSkillTool, skillPermission, trustHtml, entryFacts } from '../js/skill_library.js';
 import { scriptFiles } from '../js/skills_page.js';
+import { buildCatalog, searchPlugins } from '../js/plugins_model.js';
+
+// the Plugins page's search over the skill library, in a category when one is picked
+const filterLibrary = (list, q, category = '') => searchPlugins(buildCatalog({ library: list }), q).filter((c) => !category || c.category === category).map((c) => c.entry);
 
 const raw = [
   { id: 'pdf', name: 'pdf', category: 'documents', author: 'Anthropic', license: 'Apache-2.0', revision: 'c82f95bc9d46', description: { en: 'Anything with PDF files: merge, split, fill forms.', tr: 'PDF dosyalarıyla her iş: birleştirme, bölme, form doldurma.' }, about: 'Use this skill whenever the user wants to do anything with PDF files.', state: 'add', files: 12, size: 68603 },
@@ -87,8 +91,8 @@ test('a take that added a skill is known from its result; others are not', () =>
 });
 
 test('the page, the transcript and the permission card are wired to the library', () => {
-  const page = source('../js/skills_page.js');
-  assert.match(page, /renderLibrary\(libraryView, draw\)/);
+  const page = source('../js/plugins_page.js');
+  assert.match(page, /trustDialog\(got, async \(s\) => \{/, 'Add goes through the trust prompt');
   assert.match(page, /emit\('save-settings', \{ claude_adds_skills: e\.target\.checked \}\)/);
   const parts = source('../js/parts.js');
   assert.match(parts, /if \(isSkillTool\(p\)\) renderSkillTake\(el, p, renderTool\);/);

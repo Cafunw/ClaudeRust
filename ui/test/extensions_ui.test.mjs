@@ -1,10 +1,14 @@
-// npm run test:ui — the pure parts of the extension preview and the extension directory.
+// npm run test:ui — the pure parts of the extension preview and the extensions catalog.
 import './stub_globals.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installedExtension, missingRequired, signatureLine } from '../js/extensions_page.js';
 import { errorText } from '../js/neterr.js';
-import { filterExtensions, entryAction, localizeEntry } from '../js/extension_directory.js';
+import { entryAction, localizeEntry } from '../js/extension_directory.js';
+import { buildCatalog, searchPlugins } from '../js/plugins_model.js';
+
+// the Plugins page's search over the extensions catalog, in a category when one is picked
+const filterExtensions = (list, q, category = '') => searchPlugins(buildCatalog({ extensions: list }), q).filter((c) => !category || c.category === category).map((c) => c.entry);
 import { setLanguage, t } from '../js/i18n.js';
 
 test('an extension whose server could not start without a runtime says which', () => {

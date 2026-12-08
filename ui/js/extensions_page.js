@@ -1,7 +1,8 @@
-// Desktop extensions (Settings → Developer): install a .mcpb/.dxt after a
+// Desktop extensions (the Plugins page): install a .mcpb/.dxt after a
 // preview (who signed it, what it runs, its settings form), the Node.js
-// runtime the node ones need, and on an installed one's card its version,
-// Reconfigure (the same form filled in, secrets never shown) and Uninstall.
+// runtime the node ones need (its row in Settings → Developer), and in an
+// installed one's detail its version, Reconfigure (the same form filled in,
+// secrets never shown) and Uninstall.
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { call, on as onBackend } from './api.js';
@@ -247,7 +248,14 @@ export async function installExtension(redraw) {
   });
 }
 
-async function reconfigure(ext, redraw) {
+/** Uninstall installed extension `ext` after a yes; `redraw(status)` after. */
+export async function uninstallExtension(ext, redraw) {
+  if (!(await confirmDialog(t('ext_uninstall_confirm', { name: ext.display_name || ext.name }), { okLabel: t('ext_uninstall') }))) return;
+  try { redraw(await call('extension_uninstall', { name: ext.name })); toast(t('ext_uninstalled', { name: ext.display_name || ext.name })); } catch (e) { errorToast(e); }
+}
+
+/** The settings form of installed extension `ext`, filled in; `redraw(status)` once saved. */
+export async function reconfigure(ext, redraw) {
   let cfg;
   try { cfg = await call('extension_settings', { name: ext.name }); } catch (e) { errorToast(e); return; }
   const spec = cfg.user_config || {};
@@ -278,9 +286,6 @@ export function extensionControls(ext, redraw, update = null) {
   if (ext.runtime) el.appendChild(runtimeNotice(ext.runtime, async () => { try { redraw(await call('mcp_reload')); } catch (e) { errorToast(e); } }));
   el.querySelector('[data-a=conf]').onclick = () => reconfigure(ext, redraw);
   if (update) el.querySelector('[data-a=upd]').onclick = (ev) => update.run(ev.currentTarget);
-  el.querySelector('[data-a=rm]').onclick = async () => {
-    if (!(await confirmDialog(t('ext_uninstall_confirm', { name: ext.display_name || ext.name }), { okLabel: t('ext_uninstall') }))) return;
-    try { redraw(await call('extension_uninstall', { name: ext.name })); toast(t('ext_uninstalled', { name: ext.display_name || ext.name })); } catch (e) { errorToast(e); }
-  };
+  el.querySelector('[data-a=rm]').onclick = () => uninstallExtension(ext, redraw);
   return el;
 }

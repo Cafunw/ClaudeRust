@@ -1,6 +1,6 @@
 // End-to-end tests of the skill library (skill_library.rs, ui/js/skill_library.js) against a local stand-in for the
-// download source: the person adds a skill from Settings → Skills → Library through the trust prompt and it is listed
-// under the installed skills; a file that doesn't match its listed hash is refused and leaves nothing; on the account
+// download source: the person adds a skill from the Plugins page's skill library through the trust prompt and it is
+// listed under "Your plugins"; a file that doesn't match its listed hash is refused and leaves nothing; on the account
 // engine (fake_claude.cjs, a Code session) and the API engine (mock_api.mjs, a chat) Claude searches the library and
 // takes a library skill through the permission card, and the transcript row offers Remove. The dev copy lists the
 // catalog this test writes to CLAUDERUST_SKILL_LIBRARY (run.mjs points it into the copy's empty Claude Code folder,
@@ -152,27 +152,29 @@ after(async () => {
   }
 });
 
+// a library entry's card on the Plugins page
+const CARD = (id) => `#view [data-sec=skills] .pl-card[data-key="sl:${id}"]`;
+
 test('the Library lists the catalog without downloading, and a person adds a skill through the trust prompt', { skip, timeout: 60000 }, async () => {
-  await ev(`__e2e.emit('open-settings', 'skills')`);
-  await waitFor('the Skills page', `!!document.querySelector('.settings-body [data-v=library]')`);
-  assert.equal(await ev(`[...document.querySelectorAll('.settings-body .setting-row')].find((r) => r.textContent.includes(__e2e.t('sl_claude_adds'))).querySelector('input').checked`), true, 'Claude may add skills by default');
-  await ev(`document.querySelector('.settings-body [data-v=library]').click()`);
-  await waitFor('the Library', `!!document.querySelector('.sl-list [data-id="e2e-notes"] [data-a=add]')`);
+  // the skill library is a section of the Plugins page: in full by its "Show all"
+  await ev(`__e2e.emit('navigate', { name: 'plugins', params: { section: 'skills' } })`);
+  await waitFor('the skill library', `!!document.querySelector(${S(`${CARD('e2e-notes')} [data-a=add]`)})`);
+  assert.equal(await ev(`document.querySelector('#view .pl-claude-adds input').checked`), true, 'Claude may add skills by default');
   assert.deepEqual(served, [], 'nothing is downloaded by looking');
   // search, and a category
-  const search = `document.querySelector('.settings-body .sl-list').parentElement.querySelector('input[type=search]')`;
-  const ids = () => ev(`[...document.querySelectorAll('.sl-list [data-id]')].map((e) => e.dataset.id)`);
+  const search = `document.querySelector('#view .pl-search input')`;
+  const ids = () => ev(`[...document.querySelectorAll('#view [data-sec=skills] .pl-card')].map((e) => e.dataset.key.slice(3))`);
   await ev(`(() => { const i = ${search}; i.value = 'toplantı'; i.dispatchEvent(new Event('input')); })()`);
   assert.deepEqual(await ids(), ['e2e-notes'], 'found by its Turkish description');
   await ev(`(() => { const i = ${search}; i.value = ''; i.dispatchEvent(new Event('input')); })()`);
-  await ev(`[...document.querySelectorAll('.settings-body .cd-cats .chip')].find((b) => b.textContent === __e2e.t('sl_cat_communication')).click()`);
+  await ev(`[...document.querySelectorAll('#view .cd-cats .chip')].find((b) => b.textContent === __e2e.t('sl_cat_communication')).click()`);
   assert.deepEqual(await ids(), ['e2e-notes']);
-  await ev(`document.querySelector('.settings-body .cd-cats .chip').click()`);
+  await ev(`document.querySelector('#view .cd-cats .chip').click()`);
   assert.equal((await ids()).length, Object.keys(SKILLS).length);
-  await shot('library-dark-tr', '.modal-scrim .modal');
+  await shot('library-dark-tr', '#view .pl-inner');
 
-  await ev(`document.querySelector('.sl-list [data-id="e2e-notes"] [data-a=add]').click()`);
-  await waitFor('the trust prompt', `${TOP}.querySelector('.sk-md')?.textContent.includes('name: e2e-notes')`);
+  await ev(`document.querySelector(${S(`${CARD('e2e-notes')} [data-a=add]`)}).click()`);
+  await waitFor('the trust prompt', `${TOP}?.querySelector('.sk-md')?.textContent.includes('name: e2e-notes')`);
   const prompt = await ev(`${TOP}.querySelector('.modal').innerText`);
   for (const words of [await ev(`__e2e.t('sk_trust')`), 'reference.md', 'E2E · Apache-2.0 · e2e0000']) assert.ok(prompt.includes(words), `${words} in ${prompt}`);
   assert.deepEqual(served.sort(), ['/e2e-notes/SKILL.md', '/e2e-notes/reference.md'], 'downloaded on Add, its files only');
@@ -180,26 +182,25 @@ test('the Library lists the catalog without downloading, and a person adds a ski
   await shot('trust-prompt-dark-tr', '.modal-scrim.e2e-top .modal');
   assert.deepEqual(await installed(), [], 'the prompt installs nothing');
   await press('sl_add');
-  await waitFor('the card to say added', `!!document.querySelector('.sl-list [data-id="e2e-notes"] .st.connected')`);
+  await waitFor('the card to say added', `!!document.querySelector(${S(`${CARD('e2e-notes')} .pl-st.s-connected`)})`);
   assert.equal(fs.readFileSync(path.join(skillsDir, 'e2e-notes', 'reference.md'), 'utf8'), SKILLS['e2e-notes'].files['reference.md']);
   assert.ok(fs.existsSync(path.join(skillsDir, 'e2e-notes', '.clauderust-library.json')), 'it says where it came from');
-  // and it is one of the installed skills
-  await ev(`document.querySelector('.settings-body [data-v=installed]').click()`);
-  await waitFor('the installed list', `[...document.querySelectorAll('.settings-body .sk-list .server')].some((c) => c.textContent.includes('e2e-notes'))`);
+  // and it is one of "Your plugins", from the library's author
+  await ev(`__e2e.emit('navigate', { name: 'plugins', params: { filter: 'skills' } })`);
+  await waitFor('under Your plugins', `document.querySelector('#view .pl-row[data-key="skill:personal:e2e-notes"] .pl-meta')?.textContent.endsWith('E2E')`);
   assert.deepEqual(await installed(), ['e2e-notes']);
 });
 
 test('a download that doesn\'t match its listed hash is said plainly and adds nothing', { skip, timeout: 60000 }, async () => {
-  await ev(`document.querySelector('.settings-body [data-v=library]').click()`);
-  await waitFor('the Library', `!!document.querySelector('.sl-list [data-id="e2e-broken"] [data-a=add]')`);
-  await ev(`document.querySelector('.sl-list [data-id="e2e-broken"] [data-a=add]').click()`);
-  const said = await waitFor('the failure on its card', `document.querySelector('.sl-list [data-id="e2e-broken"] [role=alert]')?.textContent`);
+  await ev(`__e2e.emit('navigate', { name: 'plugins', params: { section: 'skills' } })`);
+  await waitFor('the skill library', `!!document.querySelector(${S(`${CARD('e2e-broken')} [data-a=add]`)})`);
+  await ev(`document.querySelector(${S(`${CARD('e2e-broken')} [data-a=add]`)}).click()`);
+  const said = await waitFor('the failure on its card', `document.querySelector(${S(`${CARD('e2e-broken')} [role=alert]`)})?.textContent`);
   assert.equal(said, await ev(`__e2e.t('errk_sl_checksum')`));
-  assert.equal(await ev(`document.querySelectorAll('.modal-scrim').length`), 1, 'no trust prompt');
+  assert.equal(await ev(`document.querySelectorAll('.modal-scrim').length`), 0, 'no trust prompt');
   assert.ok(!fs.existsSync(path.join(skillsDir, 'e2e-broken')));
   assert.deepEqual(await installed(), ['e2e-notes']);
-  await ev(`__e2e.key('Escape', { code: 'Escape' })`);
-  await waitFor('Settings to close', `!document.querySelector('.modal-scrim')`);
+  await ev(`__e2e.emit('navigate', { name: 'new' })`);
 });
 
 test('on the account, Claude searches the library and takes a skill through the permission card; its row offers Remove', { skip, timeout: 90000 }, async () => {
