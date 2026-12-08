@@ -66,6 +66,7 @@ pub mod shellenv;
 pub mod slash;
 pub mod shells;
 pub mod sidebar_cmds;
+pub mod skill_library;
 pub mod skills;
 pub mod state;
 pub mod steer;
@@ -581,6 +582,11 @@ pub fn run() {
             skills::skill_install_preview,
             skills::skill_install,
             skills::skill_uninstall,
+            skill_library::skill_library,
+            skill_library::skill_library_download,
+            skill_library::skill_library_install,
+            skill_library::skill_library_discard,
+            skill_library::skill_library_remove,
             commands::pick_extension,
             commands::claude_code_info,
             commands::shells_list,

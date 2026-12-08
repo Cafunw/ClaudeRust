@@ -1373,17 +1373,18 @@ impl From<ChatTools> for SdkTools {
     }
 }
 
-/// What a code session's CLI gets from the app besides its own tools: the session tools (sessions.rs) over its
-/// stdio, and the `--allowedTools` entries of the two that never ask (`start_session` asks unless the mode allows).
+/// What a code session's CLI gets from the app besides its own tools: the session tools (sessions.rs) and the skill
+/// library's (skill_library.rs) over its stdio, and the `--allowedTools` entries of those that never ask
+/// (`start_session` asks unless the mode allows; `take_skill` is decided on each call, as it may add a skill).
 fn code_sdk_tools() -> (Arc<SdkTools>, Vec<String>) {
-    let tools = chat_tools(crate::sessions::mcp_tools());
-    let allowed = tools.iter().filter(|(.., t)| t.name != "start_session").map(|(s, n, _)| format!("mcp__{s}__{n}")).collect();
+    let tools = chat_tools(crate::sessions::mcp_tools().into_iter().chain(crate::skill_library::mcp_tools()).collect());
+    let allowed = tools.iter().filter(|(.., t)| t.name != "start_session" && t.name != "take_skill").map(|(s, n, _)| format!("mcp__{s}__{n}")).collect();
     (Arc::new(SdkTools::from(tools)), allowed)
 }
 
-/// The app's own tools (past chats, project search, `load_tools`): read-only, run without asking.
+/// The app's own tools (past chats, project search, `load_tools`, the skill search): read-only, run without asking.
 fn app_tool(api_name: &str) -> bool {
-    crate::past_chats::NAMES.contains(&api_name) || crate::project_search::is_tool(api_name) || api_name == crate::tool_load::LOAD_TOOL
+    crate::past_chats::NAMES.contains(&api_name) || crate::project_search::is_tool(api_name) || api_name == crate::tool_load::LOAD_TOOL || api_name == "search_skills"
 }
 
 /// What a chat on the account switches on in the CLI besides its prompt: web search and fetch while the
@@ -1416,7 +1417,7 @@ fn sdk_mcp_reply(tools: &SdkTools, server: &str, msg: &Value) -> Option<Value> {
             let mut list: Vec<Value> = tools.tools.iter().filter(|(s, _, t)| s == server && !unloaded.contains(&t.api_name)).map(|(_, n, t)| json!({"name": n, "description": t.description, "inputSchema": t.input_schema})).collect();
             // a code session's CLI defers MCP tools behind its ToolSearch (only their names are in the prompt); the
             // session tools are sent in full, as Claude Desktop's own are (probed on Claude Code 2.1.326)
-            if server == crate::sessions::SERVER {
+            if server == crate::sessions::SERVER || server == crate::skill_library::SERVER {
                 for t in &mut list {
                     t["_meta"] = json!({"anthropic/alwaysLoad": true});
                 }
@@ -1474,6 +1475,10 @@ async fn sdk_mcp_call(st: &AppState, conv_id: &str, tools: &SdkTools, server: &s
             None => failed("This chat isn't in a project.".into()),
         },
         Some((.., t)) if t.api_name == crate::tool_load::LOAD_TOOL => text(load_sdk_tools(st, conv_id, tools, args, to_cli).await),
+        Some((.., t)) if t.server == crate::skill_library::SERVER && crate::skill_library::NAMES.contains(&t.name.as_str()) => match st.db.conv_get(conv_id) {
+            Ok(c) => text(crate::skill_library::run(st, &c, &t.name, args).await),
+            Err(e) => failed(e.to_string()),
+        },
         Some((.., t)) if tools.unloaded.lock().contains(&t.api_name) => failed(format!("Load {name} with {} first.", crate::tool_load::LOAD_TOOL)),
         Some((.., t)) => st.mcp.call(&t.api_name, args).await.unwrap_or_else(|e| failed(format!("Error: {e}"))),
         None => failed(format!("Tool {name} is not available.")),
@@ -1709,6 +1714,8 @@ async fn launch(st: &AppState, conv: &crate::db::Conversation, settings: &crate:
         if offered(crate::tool_load::LOAD_TOOL) {
             all.extend(crate::tool_load::mcp_tools());
         }
+        // the skill library's tools, as on the API
+        all.extend(crate::skill_library::mcp_tools());
         all.extend(st.mcp.tools().await.into_iter().filter(|t| rc.mcp_names.contains_key(&t.api_name)));
         let tools = chat_tools(all);
         let web = conv.options["web_search"].as_bool().unwrap_or(settings.web_search_default);
@@ -2385,10 +2392,13 @@ async fn run_once<R: Runtime>(
                         let mcp_tool = sdk_tools.tools.iter().find(|(s, n, _)| tool == format!("mcp__{s}__{n}")).map(|(.., t)| t);
                         // the session tools (sessions.rs): a card of their own
                         let ours = mcp_tool.filter(|t| t.server == crate::sessions::SERVER);
+                        // the skill library's tools: the search never asks, a take only when it adds a skill and the mode asks
+                        let skill = mcp_tool.filter(|t| t.server == crate::skill_library::SERVER);
                         let kind = match tool.as_str() {
                             "ExitPlanMode" => "plan",
                             "AskUserQuestion" => "question",
                             _ if ours.is_some() => "session",
+                            _ if skill.is_some() => "skill",
                             _ if mcp_tool.is_some() => "mcp",
                             _ => "code",
                         };
@@ -2399,6 +2409,26 @@ async fn run_once<R: Runtime>(
                             write_line(&mut stdin, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
                                 "response": {"behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id}}})).await;
                             continue;
+                        }
+                        // what an add from the library would put in: downloaded for the card (checked; nothing installed yet)
+                        let mut staged = None;
+                        if let Some(t) = skill {
+                            let settings = st.settings.read().clone();
+                            let adds = st.db.conv_get(conv_id).ok().and_then(|c| crate::skill_library::asks(&c, &settings, &t.name, &input));
+                            let answer = match adds {
+                                None => json!({"behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id}),
+                                Some(e) => match tokio::select! { r = crate::skill_library::prepare(st, &e) => r, _ = cancel.cancelled() => Err(AppError::Cancelled) } {
+                                    Ok(p) => {
+                                        staged = Some(p);
+                                        Value::Null
+                                    }
+                                    Err(err) => json!({"behavior": "deny", "message": format!("The skill couldn't be downloaded from the skill library: {err}"), "toolUseID": tool_use_id}),
+                                },
+                            };
+                            if !answer.is_null() {
+                                write_line(&mut stdin, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": answer}})).await;
+                                continue;
+                            }
                         }
                         if mode_now == "auto" && tool != "ExitPlanMode" {
                             let mut sess = crate::codetools::CodeSession::new(PathBuf::from(&cwd));
@@ -2431,8 +2461,11 @@ async fn run_once<R: Runtime>(
                         if ours.is_some() {
                             payload["session"] = crate::sessions::preview(st, conv_id, &input);
                         }
-                        // (no "Always allow" for starting sessions)
-                        let mcp_key = mcp_tool.filter(|_| ours.is_none()).map(|t| format!("{}/{}", t.server, t.name));
+                        if let Some(p) = &staged {
+                            payload["skill"] = p.clone();
+                        }
+                        // (no "Always allow" for starting sessions or adding skills)
+                        let mcp_key = mcp_tool.filter(|_| ours.is_none() && skill.is_none()).map(|t| format!("{}/{}", t.server, t.name));
                         st.pending_perms.lock().insert(req_id.clone(), payload.clone());
                         awaiting.insert(tool_use_id.clone(), "awaiting_permission".into());
                         open_perms.insert(rid_key(&rid), (req_id.clone(), tool_use_id.clone()));
@@ -2443,11 +2476,15 @@ async fn run_once<R: Runtime>(
                         let tx = perm_tx.clone();
                         let cancel = cancel.clone();
                         let suggestions = req["permission_suggestions"].clone();
+                        let (st2, conv2) = (st.clone(), conv_id.to_string());
                         tokio::spawn(async move {
                             let reply = tokio::select! {
                                 r = rx => r.ok(),
                                 _ = cancel.cancelled() => None,
                             };
+                            if let Some(p) = &staged {
+                                crate::skill_library::answered(&st2, &conv2, p, reply.as_ref().is_some_and(|r| r.decision == "once"));
+                            }
                             let _ = tx.send(PermDone { cli_request_id: rid, req_id, tool, input, tool_use_id, suggestions, mcp_key, reply });
                         });
                     } else if req["subtype"] == "mcp_message" {
@@ -3336,8 +3373,11 @@ mod tests {
     fn a_code_session_hosts_the_session_tools_and_only_starting_one_asks() {
         let (tools, allowed) = code_sdk_tools();
         let names: Vec<(&str, &str)> = tools.tools.iter().map(|(s, n, _)| (s.as_str(), n.as_str())).collect();
-        assert_eq!(names, vec![("clauderust_session", "start_session"), ("clauderust_session", "send_message"), ("clauderust_session", "list_sessions")]);
-        assert_eq!(allowed, vec!["mcp__clauderust_session__send_message".to_string(), "mcp__clauderust_session__list_sessions".to_string()]);
+        assert_eq!(names, vec![("clauderust_session", "start_session"), ("clauderust_session", "send_message"), ("clauderust_session", "list_sessions"), ("skill_library", "search_skills"), ("skill_library", "take_skill")]);
+        // (a take is decided on each call: it may add a skill)
+        assert_eq!(allowed, vec!["mcp__clauderust_session__send_message".to_string(), "mcp__clauderust_session__list_sessions".to_string(), "mcp__skill_library__search_skills".to_string()]);
+        let skills = sdk_mcp_reply(&tools, "skill_library", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        assert!(skills["result"]["tools"].as_array().unwrap().iter().all(|t| t["_meta"]["anthropic/alwaysLoad"] == true), "the library's tools aren't deferred either");
         let listed = sdk_mcp_reply(&tools, "clauderust_session", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         assert_eq!(listed["result"]["tools"][0]["inputSchema"]["required"], json!(["title", "brief"]));
         assert!(listed["result"]["tools"].as_array().unwrap().iter().all(|t| t["_meta"]["anthropic/alwaysLoad"] == true), "not deferred behind ToolSearch");
@@ -3371,6 +3411,9 @@ mod tests {
         all.push(tool(crate::past_chats::SERVER, "query"));
         let (_, allowed) = chat_flags(false, &chat_tools(all), &serde_json::Map::new(), &[]);
         assert_eq!(allowed, s(&["mcp__past_chats__conversation_search", "mcp__past_chats__recent_chats"]));
+        // the skill search runs without asking; a take is decided on each call
+        let (_, allowed) = chat_flags(false, &chat_tools(crate::skill_library::mcp_tools()), &serde_json::Map::new(), &[]);
+        assert_eq!(allowed, s(&["mcp__skill_library__search_skills"]));
     }
 
     #[test]

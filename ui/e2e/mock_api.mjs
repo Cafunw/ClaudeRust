@@ -13,6 +13,7 @@
 //   "... echo ..."                -> calls the MCP server's echo tool, if offered
 //   "... write the file ..."      -> calls Write on <cwd>/e2e.txt (Code sessions)
 //   "... start a session ..."     -> calls start_session (sessions.rs; Code sessions), brief "e2e api child brief"
+//   "take the skill <name>"       -> calls search_skills, then take_skill (skill_library.rs), then "Done: <the result>"
 //   "... broken artifact ..."     -> an HTML artifact whose script throws
 //   "... artifact ..."            -> an HTML artifact: a fragment with no colours of its own
 //   a tool result                 -> "Done: <the result>"
@@ -145,6 +146,12 @@ async function stream(res, body, mock) {
     }
     stop = 'tool_use';
   } else if (steps && result) await text(['The folder holds two notes that say hello; ', 'nothing else in it mentions them.'], 30);
+  else if (/^take the skill ([\w-]+)/i.test(prompt) && tools.includes('take_skill') && rounds < 2) {
+    const name = /^take the skill ([\w-]+)/i.exec(prompt)[1];
+    if (rounds === 0) tool(`toolu_skills_${n}`, 'search_skills', { query: name });
+    else tool(`toolu_take_${n}`, 'take_skill', { name });
+    stop = 'tool_use';
+  }
   else if (result) await text([`Done: ${resultText(result)}`], 0);
   else if (/^slow/i.test(asked)) await text(Array.from({ length: 400 }, (_, i) => `w${i} `), 50);
   else if (/^long/i.test(asked)) await text(LONG.split(/(?<= )/), 10);

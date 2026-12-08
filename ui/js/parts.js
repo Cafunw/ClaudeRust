@@ -12,6 +12,7 @@ import { findTool } from './mcp_tool_info.js';
 import { reveal, revealAll } from './stream_reveal.js';
 import { citeClick } from './cite_card.js';
 import { isSessionTool, renderSessionCard, sentTo, startResult } from './session_card.js';
+import { isSkillTool, renderSkillTake, takeResult } from './skill_library.js';
 
 // ------------------------------------------------------------- decorating
 
@@ -203,7 +204,7 @@ function diffStat(rows) {
   return `<span class="diff-stat"><span class="a">+${a}</span> <span class="d">-${d}</span></span>`;
 }
 
-const TOOL_ICONS = { MultiEdit: 'edit', NotebookEdit: 'edit', LS: 'folder', WebFetch: 'globe', WebSearch: 'globe', Task: 'sparkle', Agent: 'sparkle', conversation_search: 'history', recent_chats: 'history', load_tools: 'plug', Bash: 'terminal', Read: 'fileText', Write: 'file', Edit: 'edit', Glob: 'search', Grep: 'search', TodoWrite: 'list', ExitPlanMode: 'compass', web_search: 'globe', web_fetch: 'globe', code_execution: 'terminal' };
+const TOOL_ICONS = { MultiEdit: 'edit', NotebookEdit: 'edit', LS: 'folder', WebFetch: 'globe', WebSearch: 'globe', Task: 'sparkle', Agent: 'sparkle', conversation_search: 'history', recent_chats: 'history', load_tools: 'plug', search_skills: 'search', take_skill: 'book', Bash: 'terminal', Read: 'fileText', Write: 'file', Edit: 'edit', Glob: 'search', Grep: 'search', TodoWrite: 'list', ExitPlanMode: 'compass', web_search: 'globe', web_fetch: 'globe', code_execution: 'terminal' };
 
 function toolSummary(p) {
   const i = p.input || {};
@@ -211,6 +212,8 @@ function toolSummary(p) {
   if (isSessionTool(p)) return { name: t('sess_label'), arg: i.title || '' };
   if (isSessionTool(p, 'send_message')) return { name: t('sess_sent'), arg: sentTo(p) };
   if (isSessionTool(p, 'list_sessions')) return { name: t('sess_listed'), arg: '' };
+  if (isSkillTool(p, 'search_skills')) return { name: t('sl_searched'), arg: i.query || '' };
+  if (isSkillTool(p)) return { name: t('sl_took'), arg: [i.name, i.file].filter(Boolean).join(' · ') };
   switch (p.tool) {
     case 'Bash': return { name: 'Bash', arg: (i.description ? i.description + ' · ' : '') + String(i.command || '').split('\n')[0] };
     case 'Read': return { name: 'Read', arg: shortPath(i.file_path) + (i.offset ? `:${i.offset}` : '') };
@@ -627,11 +630,11 @@ const STEP_KINDS = new Set(['thinking', 'tool', 'search', 'fetch']);
 const withApp = new Set(); // tool ids whose MCP app is shown (mcp_apps.js says so just before it is)
 
 /** Whether part `p` folds into its run of steps: not a tool that waits for permission, the card of a session
- *  it started, or one that shows its app. */
+ *  it started, a skill Claude added (its row offers Remove), or one that shows its app. */
 export function isStep(p) {
   if (!p || !STEP_KINDS.has(p.kind)) return false;
   if (p.kind !== 'tool') return true;
-  return p.status !== 'awaiting_permission' && !(isSessionTool(p) && startResult(p)) && !withApp.has(p.id);
+  return p.status !== 'awaiting_permission' && !(isSessionTool(p) && startResult(p)) && !(isSkillTool(p) && (takeResult(p) || {}).added) && !withApp.has(p.id);
 }
 
 /** The blocks a turn's parts are drawn as, in order: a part's index alone, or the indices of a run of steps. */
@@ -654,7 +657,7 @@ const STEP_WORDS = {
 };
 const FILE_WORDS = new Set(['read', 'edit', 'write']);
 // said once however many times they were done ("Searched the code")
-const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'plan', 'sess_list']);
+const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'plan', 'sess_list', 'sl_search']);
 
 /** A step's word for its group's line, and what tells its counted things apart (a file's path, an MCP server). */
 function stepWord(p) {
@@ -663,6 +666,8 @@ function stepWord(p) {
   if (isSessionTool(p)) return ['sess_start', ''];
   if (isSessionTool(p, 'send_message')) return ['sess_msg', ''];
   if (isSessionTool(p, 'list_sessions')) return ['sess_list', ''];
+  if (isSkillTool(p, 'search_skills')) return ['sl_search', ''];
+  if (isSkillTool(p)) return ['sl_take', ''];
   if (p.server && p.server !== 'anthropic') return ['mcp', p.server];
   const word = STEP_WORDS[p.tool] || 'tool';
   const i = p.input || {};
@@ -824,7 +829,8 @@ export function renderParts(container, parts, ctx) {
         break;
       case 'thinking': renderThinking(el, p, ctx); break;
       case 'tool':
-        if (isSessionTool(p)) renderSessionCard(el, p, ctx, renderTool);
+        if (isSkillTool(p)) renderSkillTake(el, p, renderTool);
+        else if (isSessionTool(p)) renderSessionCard(el, p, ctx, renderTool);
         else { renderTool(el, p); mountApp(el, p, ctx); }
         break;
       case 'search': renderSearch(el, p); break;

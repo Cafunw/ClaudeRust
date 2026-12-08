@@ -64,11 +64,14 @@ const browserArgs = `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtect
 merged.app = { ...merged.app, windows: windows.map((w) => ({ ...w, additionalBrowserArgs: browserArgs })) };
 const mergedConfig = path.join(logs, 'tauri.e2e.conf.json');
 fs.writeFileSync(mergedConfig, JSON.stringify(merged, null, 2));
+// the skill library the copy lists (a debug build reads it from there): skill_library.test.mjs writes it
+const skillLibrary = path.join(home, 'skill_library.json');
 const env = {
   ...process.env,
   CLAUDERUST_API_KEY: 'sk-ant-test',
   CLAUDERUST_OFFSCREEN: '1',
   CLAUDE_CONFIG_DIR: home,
+  CLAUDERUST_SKILL_LIBRARY: skillLibrary,
 };
 delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
 const tauri = path.join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
@@ -165,7 +168,7 @@ try {
   console.log(`The dev copy is up after ${Math.round((Date.now() - t0) / 1000)} s; ${browserFlag()}; running the tests.`);
   const files = fs.readdirSync(path.join(root, 'ui', 'e2e')).filter((f) => f.endsWith('.test.mjs')).map((f) => path.join('ui', 'e2e', f));
   // CLAUDERUST_E2E_REQUIRED: a test that would skip fails instead
-  code = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], { cwd: root, stdio: 'inherit', env: { ...process.env, CLAUDERUST_E2E_REQUIRED: '1', CLAUDERUST_E2E_PORT: String(PORT) } }).status ?? 1;
+  code = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], { cwd: root, stdio: 'inherit', env: { ...process.env, CLAUDERUST_E2E_REQUIRED: '1', CLAUDERUST_E2E_PORT: String(PORT), CLAUDERUST_SKILL_LIBRARY: skillLibrary } }).status ?? 1;
 } catch (e) {
   console.error(e.message);
   console.error(`--- the dev copy's output, last lines ---\n${tail(3000)}`);

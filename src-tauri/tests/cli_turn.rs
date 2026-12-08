@@ -462,7 +462,7 @@ fn a_chat_turn_streams_its_reply_and_stores_it_with_its_cost() {
         assert!(!run.has(&["--resume"]));
         let prompt = &run.args[run.args.iter().position(|a| a == "--system-prompt-file").expect("a prompt file") + 1];
         assert!(!Path::new(prompt).exists(), "the prompt file is removed after the turn");
-        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["past_chats"])));
+        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["past_chats", "skill_library"])));
         assert_eq!(run.first("user")["message"]["content"], text("Hi"));
         assert!(run.first("user")["origin"].is_null(), "only a code session's message is marked as typed (keywords such as ultracode)");
         let listed = run.answer("mcp-1")["response"]["mcp_response"]["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).map(String::from).collect::<Vec<_>>();
@@ -515,7 +515,7 @@ fn a_code_sessions_cli_starts_a_session_through_the_card_and_hears_back_from_it(
         finish(turn).await.unwrap();
         let runs = h.cli.runs();
         let run = &runs[0];
-        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["clauderust_session"])));
+        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["clauderust_session", "skill_library"])));
         assert!(run.has(&["--allowedTools", "mcp__clauderust_session__send_message", "mcp__clauderust_session__list_sessions"]), "{:?}", run.args);
         assert_eq!(run.answer("perm-list")["response"]["behavior"], "allow", "listing never asks");
         assert_eq!(h.events("permission-request").len(), 1);

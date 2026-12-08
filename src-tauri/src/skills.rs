@@ -159,6 +159,14 @@ pub fn list(project: Option<&str>) -> Vec<Skill> {
     out
 }
 
+/// Whether the person turned skill `name` off: in their own settings, or the project's when `project` is a folder
+/// (also when no skill of that name is installed now).
+pub(crate) fn turned_off(name: &str, project: Option<&str>) -> bool {
+    ["personal", "project"].iter().any(|scope| {
+        place(scope, project).ok().and_then(|(_, s)| read_settings(&s).ok()).is_some_and(|s| s["skillOverrides"][name].as_str() == Some("off"))
+    })
+}
+
 /// Turn skill `name` of `scope` on or off for Claude Code sessions. The
 /// settings file is written only when this changes it (its keys then come out
 /// in alphabetical order: the JSON here keeps no order).
@@ -294,13 +302,20 @@ pub fn preview(path: &Path, scope: &str, project: Option<&str>) -> AppResult<Val
 /// Install the archive `path` the person saw in `preview` (its `sha256`): a
 /// file changed since is refused, and so is a skill already there.
 pub fn install(path: &Path, scope: &str, project: Option<&str>, sha256: &str) -> AppResult<Skill> {
+    install_as(path, scope, project, sha256, false)
+}
+
+/// `install`, or with `replace` in place of the folder of that name (a library update): the old folder goes only
+/// once the new one is unpacked, and is put back if the new one can't take its place.
+pub(crate) fn install_as(path: &Path, scope: &str, project: Option<&str>, sha256: &str, replace: bool) -> AppResult<Skill> {
     let (mut zip, a) = open_archive(path)?;
     if a.sha256 != sha256 {
         return Err(AppError::msg("The skill file changed since it was shown; open it again."));
     }
     let (dir, settings) = place(scope, project)?;
     let target = dir.join(&a.name);
-    if std::fs::symlink_metadata(&target).is_ok() {
+    let exists = std::fs::symlink_metadata(&target).is_ok();
+    if exists && !replace {
         return Err(AppError::msg(format!("A skill named “{}” is already there ({}); remove it first.", a.name, target.display())));
     }
     std::fs::create_dir_all(&dir)?;
@@ -321,7 +336,18 @@ pub fn install(path: &Path, scope: &str, project: Option<&str>, sha256: &str) ->
             }
             written += n;
         }
-        std::fs::rename(&tmp, &target)?;
+        if !exists {
+            std::fs::rename(&tmp, &target)?;
+            return Ok(());
+        }
+        // (a dot folder: no listing shows it while it is there)
+        let old = dir.join(format!(".{}.replaced-{}", a.name, &crate::util::new_id()[..8]));
+        std::fs::rename(&target, &old)?;
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::rename(&old, &target);
+            return Err(e.into());
+        }
+        let _ = std::fs::remove_dir_all(&old);
         Ok(())
     };
     if let Err(e) = unpack() {

@@ -54,6 +54,9 @@ pub struct Settings {
     pub prompt_suggestions: bool,
     /// Let Claude search and reference past chats (memory).
     pub chat_search: bool,
+    /// Let Claude add a skill from the skill library by itself (skill_library.rs `take_skill`), under the session's
+    /// permission mode; off, it can only use the skills already added.
+    pub claude_adds_skills: bool,
     /// Desktop notification when a response finishes in the background.
     pub notifications: bool,
     /// Chat memory (opt-in): a fast model writes notes about the user from
@@ -149,6 +152,7 @@ impl Default for Settings {
             send_on_enter: true,
             prompt_suggestions: true,
             chat_search: true,
+            claude_adds_skills: true,
             notifications: true,
             memory_enabled: false,
             memory_project_scope: true,
