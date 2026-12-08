@@ -29,6 +29,7 @@ import { permissionInfo } from './mcp_tool_info.js';
 import { noteRowsHtml, showsBubble, sessionPermission, permissionAnswer } from './session_card.js';
 import { shouldAsk, suggestionsOn } from './prompt_suggest.js';
 import { steerFallback } from './send_keys.js';
+import { showTaskList } from './task_list.js';
 
 let cur = null;
 
@@ -120,7 +121,7 @@ export async function openConversation(id, { focus = true } = {}) {
   v.innerHTML = '';
   const top = h(`<div class="topbar"></div>`);
   const scroll = h(`<div class="chat-scroll"><div class="chat-col"></div></div>`);
-  const bottom = h(`<div class="chat-bottom"><div class="inner"><div class="research-slot"></div><div class="perm-area"></div><div class="composer-slot"></div><div class="composer-hint"></div></div></div>`);
+  const bottom = h(`<div class="chat-bottom"><div class="inner"><div class="research-slot"></div><div class="perm-area"></div><div class="task-slot"></div><div class="composer-slot"></div><div class="composer-hint"></div></div></div>`);
   v.append(top, scroll, bottom);
   const incognito = isIncognito(conv);
   if (incognito) {
@@ -175,6 +176,7 @@ export async function openConversation(id, { focus = true } = {}) {
   $('.composer-slot', bottom).appendChild(composer.el);
   $('.composer-hint', bottom).textContent = '';
   composer.setRunning(!!data.running, !!data.waiting);
+  showTaskList($('.task-slot', bottom), id, !!data.running);
   // what is still queued here shows again, and a command of it that waited for the conversation to be open runs now
   showQueue(id);
   if (!data.running && (queues.get(id) || []).length) setTimeout(() => sendQueued(id), 300);
@@ -497,6 +499,8 @@ export async function reload() {
   document.title = cur.conv.title || 'ClaudeRust';
   cur.running = data.running;
   cur.composer.setRunning(!!data.running, !!data.waiting);
+  // (another branch, an edit, a rewind: the list of the branch on screen)
+  showTaskList($('.task-slot', cur.bottomEl), id, !!data.running);
   cur.colEl.querySelectorAll('[data-busy]').forEach((b) => showBusy(b, !!data.running));
   scrollToBottom(false);
 }

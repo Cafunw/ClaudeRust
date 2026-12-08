@@ -8,6 +8,7 @@ import { registerPane, refresh, context, updateTabs } from '../workspace.js';
 import { errorText } from '../neterr.js';
 import { emit } from '../store.js';
 import { fetchFamily, stateOf, stateLabel, taskStatus } from '../session_card.js';
+import { paneTaskList, onTaskList } from '../task_list.js';
 
 const expanded = new Set();
 const counts = new Map(); // convId -> running count
@@ -38,11 +39,13 @@ async function draw(el, ctx) {
   // everything is fetched before the pane is cleared, so overlapping redraws
   // (the 2 s timer, events) can't both append
   const scripts = await scriptsFor(ctx);
+  // the agent's own task list, first (task_list.js)
+  const list = paneTaskList(ctx.convId);
   counts.set(ctx.convId, rows.filter((r) => r.status === 'running').length);
   updateTabs();
   // the 2 s tick with nothing new but the clock: the times and open outputs
   // are updated in place, so focus, hover and scroll positions stay
-  const sig = snapshot([rows.map((r) => [r.id, r.title, r.sub, r.status, r.exit, expanded.has(r.id)]), scripts, scriptsOpen.get(ctx.convId) ?? null, currentLanguage()]);
+  const sig = snapshot([rows.map((r) => [r.id, r.title, r.sub, r.status, r.exit, expanded.has(r.id)]), scripts, scriptsOpen.get(ctx.convId) ?? null, currentLanguage(), list]);
   if (sameSnapshot(el.__sig, sig)) {
     for (const r of rows) {
       const row = [...el.querySelectorAll('.task-row')].find((x) => x.dataset.id === String(r.id));
@@ -61,6 +64,7 @@ async function draw(el, ctx) {
   const head = h(`<div class="pane-head"><span class="muted">${t('ws_tasks_d')}</span><div class="grow"></div><button class="btn sm ghost" data-a="clear">${t('clear_finished')}</button></div>`);
   head.querySelector('[data-a=clear]').onclick = async () => { await call('shells_clear', { conversationId: ctx.convId }).catch(errorToast); await call('subagents_clear', { conversationId: ctx.convId }).catch(() => {}); await call('workflows_clear', { conversationId: ctx.convId }).catch(() => {}); draw(el, ctx); };
   el.appendChild(head);
+  if (list) el.appendChild(h(list));
   el.appendChild(scriptsSection(el, ctx, scripts));
   if (!rows.length) { el.appendChild(h(`<div class="pane-empty">${icon('list', 22)}<div>${t('ws_tasks_empty')}</div></div>`)); restore(); return; }
   for (const r of rows) {
@@ -277,6 +281,7 @@ addTaskProvider(async (ctx) => {
   });
 });
 on('sessions-changed', ({ conversation_id }) => { const c = context(); if (c && c.convId === conversation_id) refresh('tasks'); });
+onTaskList((id) => { const c = context(); if (c && c.convId === id) refresh('tasks'); });
 
 on('shells-changed', ({ conversation_id }) => {
   const c = context();

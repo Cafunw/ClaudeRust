@@ -2510,23 +2510,21 @@ pub async fn rewind_info(state: St<'_>, conversation_id: String, message_id: Str
 
 // ------------------------------------------------------------- plan & todos
 
-/// Latest todo list and plan of a conversation's current branch.
+/// The task list (either engine's task tools, tasklist.rs) and latest plan of a conversation's current branch.
 pub fn plan_state_of(path: &[crate::db::Message]) -> Value {
-    let mut todos = Value::Null;
+    let todos = crate::tasklist::of(path);
     let mut plan: Option<(String, String)> = None; // (tool_use_id, text)
     let mut results: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     for m in path {
         for b in m.content.as_array().into_iter().flatten() {
             match b["type"].as_str() {
-                Some("tool_use") => match b["name"].as_str() {
-                    Some("TodoWrite") if b["input"]["todos"].is_array() => todos = b["input"]["todos"].clone(),
-                    Some("ExitPlanMode") => {
+                Some("tool_use") => {
+                    if b["name"] == "ExitPlanMode" {
                         if let Some(p) = b["input"]["plan"].as_str() {
                             plan = Some((b["id"].as_str().unwrap_or("").to_string(), p.to_string()));
                         }
                     }
-                    _ => {}
-                },
+                }
                 Some("tool_result") => {
                     if let Some(id) = b["tool_use_id"].as_str() {
                         results.insert(id.to_string(), b["is_error"].as_bool() == Some(true));

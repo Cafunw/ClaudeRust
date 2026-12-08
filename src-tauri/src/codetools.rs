@@ -266,7 +266,7 @@ pub fn definitions(eager: bool) -> Vec<Value> {
         }),
         json!({
             "name": "TodoWrite",
-            "description": "Create or update the task list for the current work. Use it for tasks with 3 or more steps. Send the complete list every time. Keep exactly one item in_progress while working and mark items completed as soon as they are done.",
+            "description": "Create and manage a structured task list for the current work; the user sees it as a live checklist above the message box. Use it proactively for a task of 3 or more distinct steps, for non-trivial work that needs planning, when the user gives several things to do (numbered or comma-separated) or asks for a todo list, and right after new instructions to capture them. Skip it for a single straightforward task, trivial work or a purely conversational answer. Send the complete list every time. Mark a task in_progress before beginning work on it, with exactly one in_progress at a time, and completed as soon as it is fully done (not while tests fail or the work is partial); add follow-up tasks you discover and remove ones that no longer matter.",
             "input_schema": {
                 "type": "object",
                 "properties": {

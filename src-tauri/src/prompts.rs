@@ -153,7 +153,7 @@ pub fn code_system(i: &CodePromptInput) -> String {
 - Understand before changing: explore with Glob, Grep and Read (not shell find/grep/cat), and read the code you are about to modify.
 - Follow the project's existing conventions, libraries and style. Do not add dependencies unless needed.
 - Prefer Edit for changes to existing files and Write for new files. Do not create files that are not needed.
-- For multi-step work, keep a short plan with TodoWrite and update item status as you go (exactly one item in_progress at a time).
+- Break down and manage your work with TodoWrite: for a task of 3 or more distinct steps, or when the user gives several things to do, write the list before you start; the user follows it as a live checklist. Mark a task in_progress before you begin it (one at a time) and completed as soon as it is done; do not batch up several before marking them. Skip it for a single simple task or a purely conversational answer.
 - Verify your work: run the relevant build, tests or linters with Bash when practical, and fix what breaks.
 - Never commit, push, delete data or run destructive commands unless the user asked for it.
 - Some tool calls need the user's approval. If a call is denied, do not retry it unchanged; adjust or ask.
