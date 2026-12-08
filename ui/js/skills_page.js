@@ -1,21 +1,18 @@
 // Settings → Skills: the skills in ~/.claude/skills, in a session folder's
 // .claude/skills and in Claude Code plugins (skills.rs); on/off, install
 // from a .zip/.skill after a look at what it holds, remove, and "Create
-// skill" as a drafted chat.
+// skill" as a drafted chat. Beside them the Library (skill_library.js), and
+// the switch that lets Claude add skills from it by itself.
 import { t } from './i18n.js';
 import { icon } from './icons.js';
 import { call } from './api.js';
 import { store, emit } from './store.js';
-import { esc, h, modal, button, toast, errorToast, confirmDialog, promptDialog, humanSize, hasWords } from './util.js';
+import { esc, h, modal, button, toast, errorToast, confirmDialog, promptDialog, hasWords } from './util.js';
 import { notRegistered } from './optional_cmd.js';
 import { errorText } from './neterr.js';
+import { renderLibrary, trustHtml } from './skill_library.js';
 
-const SCRIPT = /\.(py|sh|bash|zsh|js|mjs|cjs|ts|ps1|psm1|bat|cmd|vbs|rb|pl|php|exe|dll|so|dylib|bin|jar)$/i;
-
-/** The files of a skill (paths, or {path}) that are programs or scripts. */
-export function scriptFiles(files) {
-  return (files || []).map((f) => (typeof f === 'string' ? f : f.path)).filter((p) => p && (SCRIPT.test(p) || /(^|[\\/])scripts[\\/]./i.test(p)));
-}
+export { scriptFiles } from './skill_library.js';
 
 /** The folders of Code sessions, the open conversation's first, each once. */
 export function sessionFolders(convs, currentId) {
@@ -40,6 +37,15 @@ export async function renderSkills(body, tab) {
   body.appendChild(h(`<h3>${esc(t('sk_title'))}</h3>`));
   body.appendChild(h(`<p class="muted" style="margin:-6px 0 12px">${esc(t('sk_desc'))}</p>`));
   body.appendChild(h(`<div class="notice">${icon('info', 15)}<div class="grow small">${esc(t('sk_where'))}</div></div>`));
+  // Claude adding skills from the library by itself (on by default)
+  const adds = h(`<div class="setting-row"><div class="txt"><div class="t">${esc(t('sl_claude_adds'))}</div><div class="d">${esc(t('sl_claude_adds_d'))}</div></div>
+    <label class="switch"><input type="checkbox" aria-label="${esc(t('sl_claude_adds'))}" ${store.settings.claude_adds_skills === false ? '' : 'checked'}><span class="track"></span></label></div>`);
+  adds.querySelector('input').addEventListener('change', (e) => emit('save-settings', { claude_adds_skills: e.target.checked }));
+  body.appendChild(adds);
+  const views = h(`<div class="segmented" role="group" aria-label="${esc(t('sk_views'))}" style="margin:4px 0 14px">${['installed', 'library'].map((v) => `<button data-v="${v}" class="${v === 'installed' ? 'on' : ''}" aria-pressed="${v === 'installed'}">${esc(t('sk_view_' + v))}</button>`).join('')}</div>`);
+  const installedView = h('<div></div>');
+  const libraryView = h('<div hidden></div>');
+  body.append(views, installedView, libraryView);
   const actions = h('<div class="row" style="margin-bottom:12px;flex-wrap:wrap"></div>');
   const folders = sessionFolders(store.conversations, store.route.params && store.route.params.id);
   const pick = h(`<select class="select" style="width:auto;max-width:min(260px,100%);min-width:0" aria-label="${esc(t('sk_folder'))}"><option value="">${esc(t('sk_no_folder'))}</option>${folders.map((f, i) => `<option value="${esc(f)}" ${i === 0 ? 'selected' : ''} title="${esc(f)}">${esc(folderName(f))}</option>`).join('')}</select>`);
@@ -47,7 +53,7 @@ export async function renderSkills(body, tab) {
   const filter = h(`<div class="search-box sk-filter">${icon('search', 15)}<input class="input" type="search" placeholder="${esc(t('sk_filter'))}" aria-label="${esc(t('sk_filter'))}"></div>`);
   const input = filter.querySelector('input');
   const list = h('<div class="sk-list"></div>');
-  body.append(actions, filter, list);
+  installedView.append(actions, filter, list);
   const project = () => pick.value || null;
   let skills = [];
   const show = () => {
@@ -88,6 +94,17 @@ export async function renderSkills(body, tab) {
     actions.appendChild(w);
   }
   pick.addEventListener('change', draw);
+  // the Library is drawn when first opened (nothing is fetched for it until then, and nothing downloaded until Add)
+  let libraryDrawn = false;
+  views.onclick = (e) => {
+    const b = e.target.closest('button[data-v]');
+    if (!b) return;
+    views.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+    const lib = b.dataset.v === 'library';
+    installedView.hidden = lib;
+    libraryView.hidden = !lib;
+    if (lib && !libraryDrawn) { libraryDrawn = true; renderLibrary(libraryView, draw); }
+  };
   await draw();
 }
 
@@ -159,21 +176,8 @@ async function installSkill(project, redraw) {
   const show = async () => {
     ok.disabled = true;
     try { p = await call('skill_install_preview', { path, scope: into.value, project }); } catch (e) { errorToast(e); m.close(); return; }
-    const files = p.files || [];
-    const scripts = scriptFiles(files);
-    body.replaceChildren(h(`<div>
-      <div class="notice warn">${icon('shield', 15)}<div class="grow small">${esc(t('sk_trust'))}</div></div>
-      ${scripts.length ? `<div class="notice error">${icon('alert', 15)}<div class="grow small">${esc(t('sk_scripts', { list: scripts.join(', ') }))}</div></div>` : ''}
-      ${p.exists ? `<div class="notice error">${icon('alert', 15)}<div class="grow small">${esc(t('sk_exists', { name: p.name }))}</div></div>` : ''}
-      <p style="margin:0 0 4px;font-weight:600">${esc(p.name || '')}</p>
-      ${p.description ? `<p class="small" style="margin:0 0 12px">${esc(p.description)}</p>` : ''}
-      <div class="row small" style="gap:8px;margin-bottom:10px"><span class="muted">${esc(t('sk_into'))}</span></div>
-      <div class="label">SKILL.md</div><pre class="sk-md mono small"></pre>
-      <div class="label" style="margin-top:12px">${esc(t('sk_files', { n: files.length }))}${p.total_size != null ? ` · ${esc(humanSize(p.total_size))}` : ''}</div>
-      <ul class="sk-files mono small">${files.map((f) => `<li>${esc(f.path)} <span class="muted">${esc(humanSize(f.size || 0))}</span></li>`).join('')}</ul>
-      ${p.target ? `<p class="small muted mono" style="margin:8px 0 0;word-break:break-all">${esc(p.target)}</p>` : ''}</div>`));
+    body.replaceChildren(h(trustHtml(p, `<div class="row small" style="gap:8px;margin-bottom:10px"><span class="muted">${esc(t('sk_into'))}</span></div>`)));
     body.querySelector('.row.small').appendChild(into);
-    body.querySelector('.sk-md').textContent = p.skill_md || '';
     ok.disabled = !!p.exists;
   };
   into.addEventListener('change', show);

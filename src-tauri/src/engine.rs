@@ -270,6 +270,8 @@ pub async fn build_request_context(st: &AppState, conv: &Conversation, settings:
             system
         }
     };
+    // the skill library's tools (skill_library.rs), in chats and Code sessions alike
+    tools.extend(crate::skill_library::definitions());
     let system = match conversation_instructions(opts) {
         Some(block) => format!("{system}\n\n{block}"),
         None => system,
@@ -2137,6 +2139,24 @@ async fn execute_tool<R: Runtime>(
             }
         }
         let (text, failed) = crate::sessions::call_tool(app, st, conv_id, name, input).await;
+        return (text_block(text), failed);
+    }
+
+    // skill_library.rs: search the library, take a skill (adding one from the library asks unless the mode allows)
+    if crate::skill_library::NAMES.contains(&name) {
+        if let Some(e) = crate::skill_library::asks(&conv, &settings, name, input) {
+            let staged = match crate::skill_library::prepare(st, &e).await {
+                Ok(s) => s,
+                Err(err) => return (text_block(format!("The skill couldn't be downloaded from the skill library: {err}")), true),
+            };
+            let reply = ask_permission(app, st, conv_id, id, json!({"kind": "skill", "tool": name, "input": input, "skill": staged}), live, renderer, am, cancel).await;
+            let yes = reply.as_ref().map(|r| r.decision.as_str()) == Some("once");
+            crate::skill_library::answered(st, conv_id, &staged, yes);
+            if !yes {
+                return (denial(&reply), true);
+            }
+        }
+        let (text, failed) = crate::skill_library::run(st, &conv, name, input).await;
         return (text_block(text), failed);
     }
 

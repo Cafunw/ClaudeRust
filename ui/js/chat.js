@@ -27,6 +27,7 @@ import { orgSupported, setPinned, setUnread, setSection, setArchived, opened } f
 import { newSection } from './sidebar.js';
 import { permissionInfo } from './mcp_tool_info.js';
 import { noteRowsHtml, showsBubble, sessionPermission, permissionAnswer } from './session_card.js';
+import { skillPermission } from './skill_library.js';
 import { shouldAsk, suggestionsOn } from './prompt_suggest.js';
 import { steerFallback } from './send_keys.js';
 import { showTaskList } from './task_list.js';
@@ -1596,6 +1597,8 @@ function showPermission(p) {
     buttons = [['once', t('allow_once'), 'primary'], ['session', t('allow_session'), ''], ['deny', t('deny'), 'ghost']];
   } else if (p.kind === 'session') {
     ({ title, detail, buttons } = sessionPermission(p));
+  } else if (p.kind === 'skill') {
+    ({ title, detail, buttons } = skillPermission(p));
   } else {
     const tool = permissionInfo(p);
     title = tool.title;

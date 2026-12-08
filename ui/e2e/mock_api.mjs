@@ -16,6 +16,7 @@
 //   "... start a session ..."     -> calls start_session (sessions.rs; Code sessions), brief "e2e api child brief"
 //   "... search sessions for <word> ..."   -> calls conversation_search for <word> (past_chats.rs), if offered;
 //   "... search my history for <word> ..."    "my history" searches the session's own (scope "this")
+//   "take the skill <name>"       -> calls search_skills, then take_skill (skill_library.rs), then "Done: <the result>"
 //   "... broken artifact ..."     -> an HTML artifact whose script throws
 //   "... artifact ..."            -> an HTML artifact: a fragment with no colours of its own
 //   a tool result                 -> "Done: <the result>"
@@ -170,6 +171,12 @@ async function stream(res, body, mock) {
     tool(`toolu_todo_${n}`, 'TodoWrite', { todos: TASK_ROUNDS[rounds].map((status, i) => ({ content: TASKS[i][0], activeForm: TASKS[i][1], status })) });
     stop = 'tool_use';
   } else if (tasks) await text(['All three tasks are done.'], 30);
+  else if (/^take the skill ([\w-]+)/i.test(prompt) && tools.includes('take_skill') && rounds < 2) {
+    const name = /^take the skill ([\w-]+)/i.exec(prompt)[1];
+    if (rounds === 0) tool(`toolu_skills_${n}`, 'search_skills', { query: name });
+    else tool(`toolu_take_${n}`, 'take_skill', { name });
+    stop = 'tool_use';
+  }
   else if (result) await text([`Done: ${resultText(result)}`], 0);
   else if (/^slow/i.test(asked)) await text(Array.from({ length: 400 }, (_, i) => `w${i} `), 50);
   else if (/^long/i.test(asked)) await text(LONG.split(/(?<= )/), 10);
