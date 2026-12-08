@@ -652,14 +652,37 @@ input[type=checkbox]:disabled { opacity: .5; cursor: default; }
 .diff-stat { font-family: var(--font-mono); font-size: 11.5px; }
 .diff-stat .a { color: var(--ok); } .diff-stat .d { color: var(--danger); }
 
-/* todos */
-.todos { list-style: none; margin: 0; padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-.todos li { display: flex; gap: 8px; align-items: flex-start; }
-.todos .box { width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--text-3); margin-top: 2px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
-.todos li.completed { color: var(--text-3); text-decoration: line-through; }
-.todos li.completed .box { background: var(--ok); border-color: var(--ok); color: #fff; }
-.todos li.in_progress { font-weight: 500; }
-.todos li.in_progress .box { border-color: var(--accent); }
+/* the agent's task list (task_list.js): pinned above the composer as a bar that opens to the checklist; the
+   Plan and Tasks panes show the same list */
+.task-slot:empty { display: none; }
+.tl { margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); font-family: var(--font-ui); }
+.tl-bar { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 12px; border-radius: var(--radius-lg); color: var(--text-1); font-size: 13.5px; font-weight: 400; text-align: left; }
+.tl-bar:hover { color: var(--text-0); }
+.tl-bar-mark { display: inline-flex; flex: none; }
+.tl-count { flex: none; font-weight: 600; color: var(--text-0); }
+.tl-now { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.tl-bar .chev { flex: none; margin-left: auto; color: var(--text-3); transition: transform .15s; }
+.tl.open .tl-bar .chev { transform: rotate(90deg); }
+.tl.finished .tl-count { font-weight: 400; color: var(--text-2); }
+/* a long list scrolls inside itself: the composer stays on screen */
+.tl-body .tl-list { max-height: min(30vh, 240px); overflow-y: auto; padding: 0 12px 8px; }
+/* a permission card waits above: the list folds to its bar */
+.perm-area:not(:empty) + .task-slot .tl-body { display: none; }
+.tl-list { list-style: none; margin: 0; padding: 0; font-size: 13.5px; }
+.tl-item { display: flex; align-items: center; gap: 9px; min-height: 25px; color: var(--text-1); }
+.tl-item.done { color: var(--text-3); }
+.tl-item.active { color: var(--text-0); }
+.tl-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-mark { flex: none; width: 15px; height: 15px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); }
+.tl-mark.done { background: var(--text-3); color: var(--surface); }
+.tl-mark.pending { border: 1.5px dashed var(--text-3); }
+.tl-mark.stopped { border: 1.5px solid var(--warn); color: var(--warn); }
+.tl-mark.stopped::after { content: ''; width: 5px; height: 5px; border-radius: 1px; background: currentColor; }
+.tl-mark .spinner { width: 13px; height: 13px; border-width: 1.5px; border-color: var(--bg-4); border-top-color: var(--text-2); }
+.tl-pane { padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
+.tl-pane-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 13px; }
+.tl-pane-title { font-weight: 600; }
+.tl-pane-now { font-size: 12.5px; margin-bottom: 4px; }
 
 /* notices */
 .notice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; margin: 0 0 12px; font-family: var(--font-ui); font-size: 13.5px; background: var(--bg-2); color: var(--text-1); }
@@ -1153,7 +1176,6 @@ tr.dv-comment td, tr.dv-comment-edit td { padding: 4px 10px 6px 80px; background
 .plan-h { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
 .progress { height: 4px; background: var(--bg-2); border-radius: 2px; overflow: hidden; margin-bottom: 10px; }
 .progress > div { height: 100%; background: var(--accent); transition: width .3s; }
-.todos.big li { font-size: 13px; padding: 4px 0; }
 .plan-badge { font-size: 11px; font-weight: 500; padding: 1px 8px; border-radius: 10px; background: var(--bg-2); color: var(--text-2); }
 .plan-badge.approved { background: var(--ok-soft); color: var(--ok); }
 .plan-badge.pending { background: var(--bg-3); color: var(--link); }
@@ -1584,6 +1606,8 @@ mark.find-hit.cur { background: rgba(255, 140, 0, .75); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   .spinner, .upd-bar.indeterminate span, .ap-body.loading::after { animation-duration: 3s !important; animation-iteration-count: infinite !important; }
   .spark-anim { animation-duration: 8s !important; animation-iteration-count: infinite !important; }
+  /* a task in progress: its arc, still */
+  .tl-mark .spinner { animation: none !important; }
 }
 
 /* Settings pages (ui-settings, round 5): connector directory, skills, extension controls */

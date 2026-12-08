@@ -18,6 +18,9 @@
 //       "... get flagged ..."          -> the turn fails as Sonnet 5.5's safeguards flagged it (the text of the owner's screenshot)
 //       "... expired sign-in ..."      -> the turn fails on an OAuth session that expired and couldn't be refreshed
 //       "... hit the usage limit ..."  -> the turn fails on the plan's usage limit, which resets 5pm
+//       "... make tasks ..."           -> as the real CLI keeps its task list: three TaskCreate calls (each result
+//                                         names the task's id), then TaskUpdate calls that work through them by id,
+//                                         with a 4 s pause mid-work; an interrupt (Stop) ends it there
 //       "... slow steps ..."           -> 20 words at 100 ms each and a Bash call, then a step that says what
 //                                         messages sent meanwhile it took ("Next step saw: <them>." or "nothing")
 //       "... slow short ..."           -> 20 words at 100 ms each
@@ -96,6 +99,8 @@ function turns() {
   // the messages that came while a turn ran, and whether one runs
   const queued = [];
   let busy = false;
+  // an interrupt (the app's Stop) came: the task steps end where they are
+  let stopped = false;
   const lifecycle = (item, state) => item.uuid && write({ type: 'command_lifecycle', command_uuid: item.uuid, state, uuid: `lc-${item.uuid}-${state}`, session_id: sid });
   let n = 0;
   // the app's answer to our request `id`
@@ -167,6 +172,32 @@ function turns() {
       let id = null;
       try { id = JSON.parse(result).id; } catch { /* an error text */ }
       await say(id ? `Started: ${id}` : `Not started: ${result}`, 0);
+    } else if (/\bmake tasks\b/i.test(text)) {
+      stopped = false;
+      // a step: the calls, then their results, as the CLI writes them
+      const step = async (calls, results) => {
+        const id = `msg_${process.pid}_${++m}`;
+        message(id, calls);
+        write({ type: 'user', message: { role: 'user', content: calls.map((c, i) => ({ type: 'tool_result', tool_use_id: c.id, content: results[i] })) }, parent_tool_use_id: null, session_id: sid, uuid: `${id}-result` });
+        await sleep(300);
+      };
+      const update = (taskId, status) => ({ type: 'tool_use', id: `toolu_tu_${process.pid}_${++m}`, name: 'TaskUpdate', input: { taskId, status } });
+      const tasks = [
+        ['Inspect workspace and available tooling', 'Inspecting the workspace'],
+        ['Write core libs (gfx, ui, sha256, config, logo)', 'Writing core libs'],
+        ['Write window manager, topbar, dock, login', 'Writing the window manager'],
+      ];
+      await say('Planning the work.', 0);
+      await step(tasks.map(([subject, activeForm], i) => ({ type: 'tool_use', id: `toolu_tc_${process.pid}_${i}`, name: 'TaskCreate', input: { subject, description: subject, activeForm } })),
+        tasks.map(([subject], i) => `Task #${i + 1} created successfully: ${subject}`));
+      await step([update('1', 'in_progress')], ['Updated task #1 status']);
+      await step([update('1', 'completed'), update('2', 'in_progress')], ['Updated task #1 status', 'Updated task #2 status']);
+      for (let i = 0; i < 40 && !stopped; i++) await sleep(100);
+      if (!stopped) {
+        await step([update('2', 'completed'), update('3', 'in_progress')], ['Updated task #2 status', 'Updated task #3 status']);
+        await step([update('3', 'completed')], ['Updated task #3 status']);
+        await say('All three tasks are done.', 0);
+      }
     } else if (/\bslow steps\b/i.test(text)) {
       await say(Array.from({ length: 20 }, (_, i) => `w${i}`).join(' '), 100);
       const call = { type: 'tool_use', id: `toolu_steps_${process.pid}_${++m}`, name: 'Bash', input: { command: 'echo e2e', description: 'A step' } };
@@ -222,6 +253,7 @@ function turns() {
       waiting.delete(v.response?.request_id);
       if (resolve) resolve(v.response);
     } else if (v.type === 'control_request') {
+      if (v.request?.subtype === 'interrupt') stopped = true;
       const response = { get_settings: { applied: {} }, generate_session_title: { title: 'E2E account chat' }, initialize: { commands: COMMANDS } }[v.request?.subtype] || {};
       write({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id, response } });
     } else if (v.type === 'user' && v.shouldQuery === false) {

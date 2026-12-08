@@ -5,6 +5,7 @@ import { icon } from '../icons.js';
 import { call, on } from '../api.js';
 import { onTurn } from '../turnstream.js';
 import { h, esc, debounce } from '../util.js';
+import { listHtml, runningIn } from '../task_list.js';
 import { registerPane, context, updateTabs, refresh } from '../workspace.js';
 
 const cache = new Map(); // convId -> plan state
@@ -30,8 +31,7 @@ async function draw(el, ctx, s) {
   if (todos.length) {
     const pct = Math.round((done / todos.length) * 100);
     const sec = h(`<div class="plan-sec"><div class="plan-h">${icon('list', 14)} ${t('todos')} <span class="muted">${done}/${todos.length}</span></div>
-      <div class="progress"><div style="width:${pct}%"></div></div>
-      <ul class="todos big">${todos.map((td) => `<li class="${esc(td.status)}"><span class="box">${td.status === 'completed' ? icon('check', 11) : td.status === 'in_progress' ? '<span class="spinner tiny"></span>' : ''}</span><span>${esc(td.status === 'in_progress' && td.activeForm ? td.activeForm : td.content)}</span></li>`).join('')}</ul></div>`);
+      <div class="progress"><div style="width:${pct}%"></div></div>${listHtml(todos, runningIn(ctx.convId))}</div>`);
     el.appendChild(sec);
   }
   if (s.plan) {
@@ -64,6 +64,6 @@ onTurn(({ conversation_id, turn }) => {
   const c = context();
   if (!c || c.convId !== conversation_id) return;
   const parts = (turn && turn.parts) || [];
-  if (parts.some((p) => p.tool === 'TodoWrite' || p.tool === 'ExitPlanMode')) reloadSoon();
+  if (parts.some((p) => ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'ExitPlanMode'].includes(p.tool))) reloadSoon();
 });
 on('generation-state', ({ conversation_id, running }) => { const c = context(); if (c && c.convId === conversation_id && !running) reloadSoon(); });

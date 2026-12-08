@@ -72,6 +72,7 @@ pub mod steer;
 pub mod style_gen;
 pub mod subagent;
 pub mod symbols;
+pub mod tasklist;
 pub mod terminal;
 pub mod todos;
 pub mod tool_load;

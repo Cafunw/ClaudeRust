@@ -203,7 +203,12 @@ function diffStat(rows) {
   return `<span class="diff-stat"><span class="a">+${a}</span> <span class="d">-${d}</span></span>`;
 }
 
-const TOOL_ICONS = { MultiEdit: 'edit', NotebookEdit: 'edit', LS: 'folder', WebFetch: 'globe', WebSearch: 'globe', Task: 'sparkle', Agent: 'sparkle', conversation_search: 'history', recent_chats: 'history', load_tools: 'plug', Bash: 'terminal', Read: 'fileText', Write: 'file', Edit: 'edit', Glob: 'search', Grep: 'search', TodoWrite: 'list', ExitPlanMode: 'compass', web_search: 'globe', web_fetch: 'globe', code_execution: 'terminal' };
+const TOOL_ICONS = { MultiEdit: 'edit', NotebookEdit: 'edit', LS: 'folder', WebFetch: 'globe', WebSearch: 'globe', Task: 'sparkle', Agent: 'sparkle', conversation_search: 'history', recent_chats: 'history', load_tools: 'plug', Bash: 'terminal', Read: 'fileText', Write: 'file', Edit: 'edit', Glob: 'search', Grep: 'search', TodoWrite: 'list', TaskCreate: 'list', TaskUpdate: 'list', TaskList: 'list', TaskGet: 'list', ExitPlanMode: 'compass', web_search: 'globe', web_fetch: 'globe', code_execution: 'terminal' };
+
+// the agent's own task list: TodoWrite (the API engine's, and Claude Code's with its tasks off) and Claude Code's task tools
+const TASK_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
+/** A task tool's call that adds no row of its own (task_list.js shows the list): any but a failed one or one that asks. */
+const quietTaskTool = (p) => p.kind === 'tool' && !p.server && TASK_TOOLS.has(p.tool) && p.status !== 'error' && p.status !== 'awaiting_permission';
 
 function toolSummary(p) {
   const i = p.input || {};
@@ -218,7 +223,7 @@ function toolSummary(p) {
     case 'Edit': return { name: 'Edit', arg: shortPath(i.file_path) };
     case 'Glob': return { name: 'Glob', arg: i.pattern || '' };
     case 'Grep': return { name: 'Grep', arg: `"${i.pattern || ''}"` + (i.path ? ` in ${shortPath(i.path)}` : '') };
-    case 'TodoWrite': return { name: t('todos'), arg: '' };
+    case 'TodoWrite': case 'TaskCreate': case 'TaskUpdate': case 'TaskList': case 'TaskGet': return { name: t('todos'), arg: i.subject || '' };
     case 'ExitPlanMode': return { name: t('plan_ready'), arg: '' };
     case 'conversation_search': return { name: t('searched_chats'), arg: i.query || '' };
     case 'load_tools': return { name: t('loaded_tools'), arg: (i.names || []).join(', ') };
@@ -310,10 +315,6 @@ function toolBody(p) {
   }
 }
 
-function todosHtml(todos) {
-  return `<ul class="todos">${(todos || []).map((td) => `<li class="${esc(td.status)}"><span class="box">${td.status === 'completed' ? icon('check', 11) : ''}</span><span>${esc(td.status === 'in_progress' && td.activeForm ? td.activeForm : td.content)}</span></li>`).join('')}</ul>`;
-}
-
 // ------------------------------------------------------------- part render
 
 /** A card's head says whether its body is shown (for screen readers). */
@@ -373,28 +374,27 @@ function renderThinking(el, p, ctx) {
 function renderTool(el, p) {
   const open = el.classList.contains('open');
   const sum = toolSummary(p);
-  const isTodo = p.tool === 'TodoWrite';
   let stat = '';
   if (p.tool === 'Edit' && p.input) stat = diffStat(lineDiff(p.input.old_string, p.input.new_string));
   const ic = TOOL_ICONS[p.tool] || (p.server && p.server !== 'anthropic' ? 'plug' : 'wrench');
-  el.className = 'tool' + (open || isTodo ? ' open' : '');
+  el.className = 'tool' + (open ? ' open' : '');
+  // the task list shows above the box (task_list.js): its tools say so in their step line, with no row, unless one failed
+  el.hidden = quietTaskTool(p);
   if (p.id) el.dataset.toolId = p.id;
   if (p.status !== 'running') liveOutput.delete(p.id);
   // a closed card's body (inputs, diffs, output: long, and most cards stay closed) is drawn when it's opened;
   // a running one's at once, for its live output
   const drawn = open || p.status === 'running' || p.status === 'awaiting_permission';
-  el.innerHTML = `<button class="tool-head">${icon(ic, 15)}<span class="tname">${esc(sum.name)}</span><span class="targ">${esc(sum.arg)}</span>${stat}${statusHtml(p)}${isTodo ? '' : icon('chevRight', 14, 'class="chev"')}</button>
-    <div class="tool-body">${isTodo ? todosHtml(p.input && p.input.todos) : drawn ? toolBody(p) : ''}</div>`;
-  if (!isTodo) {
+  el.innerHTML = `<button class="tool-head">${icon(ic, 15)}<span class="tname">${esc(sum.name)}</span><span class="targ">${esc(sum.arg)}</span>${stat}${statusHtml(p)}${icon('chevRight', 14, 'class="chev"')}</button>
+    <div class="tool-body">${drawn ? toolBody(p) : ''}</div>`;
+  expanded(el);
+  el.querySelector('.tool-head').addEventListener('click', () => {
+    el.classList.toggle('open');
     expanded(el);
-    el.querySelector('.tool-head').addEventListener('click', () => {
-      el.classList.toggle('open');
-      expanded(el);
-      const body = el.querySelector('.tool-body');
-      if (!el.classList.contains('open')) el.dataset.userClosed = '1';
-      else if (!body.firstChild) body.innerHTML = toolBody(p);
-    });
-  }
+    const body = el.querySelector('.tool-body');
+    if (!el.classList.contains('open')) el.dataset.userClosed = '1';
+    else if (!body.firstChild) body.innerHTML = toolBody(p);
+  });
   // file tools: the path opens the file in the editor
   const fp = p.input && (p.input.file_path || p.input.notebook_path);
   if (fp && ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(p.tool)) {
@@ -650,11 +650,11 @@ const STEP_WORDS = {
   Bash: 'cmd', PowerShell: 'cmd', code_execution: 'cmd', bash_code_execution: 'cmd', Read: 'read', NotebookRead: 'read',
   Grep: 'code', Glob: 'code', LS: 'code', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Write: 'write',
   WebSearch: 'web', WebFetch: 'fetch', Task: 'agent', Agent: 'agent', conversation_search: 'chats', recent_chats: 'chats',
-  load_tools: 'loaded', TodoWrite: 'todo', ExitPlanMode: 'plan',
+  load_tools: 'loaded', TodoWrite: 'todo', TaskCreate: 'todo', TaskUpdate: 'todo', TaskList: 'todo_read', TaskGet: 'todo_read', ExitPlanMode: 'plan',
 };
 const FILE_WORDS = new Set(['read', 'edit', 'write']);
 // said once however many times they were done ("Searched the code")
-const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'plan', 'sess_list']);
+const ONCE_WORDS = new Set(['code', 'chats', 'loaded', 'todo', 'todo_read', 'plan', 'sess_list']);
 
 /** A step's word for its group's line, and what tells its counted things apart (a file's path, an MCP server). */
 function stepWord(p) {
@@ -704,7 +704,7 @@ function stepNow(p) {
 
 /** A group's line: while the reply works on it (`live`), what it does now; then what it did. `failed` steps are
  *  said apart, never hidden behind the summary; one thinking alone (`solo`) is the line of its own text, and
- *  one without its text (omitted by the API) has nothing to open (`empty`). */
+ *  one without its text (omitted by the API) has nothing to open (`empty`), nor have task tools alone. */
 export function stepLine(steps, live) {
   const solo = steps.length === 1 && steps[0].kind === 'thinking';
   const last = steps[steps.length - 1];
@@ -714,7 +714,7 @@ export function stepLine(steps, live) {
     live: !!live,
     failed: steps.filter((p) => p.status === 'error').length,
     solo,
-    empty: solo && !last.raw && !last.streaming && !last.redacted,
+    empty: (solo && !last.raw && !last.streaming && !last.redacted) || steps.every(quietTaskTool),
   };
 }
 

@@ -9,6 +9,7 @@
 //   "slow ..."                    -> 400 words at 50 ms each (to test Stop)
 //   "long ..."                    -> about 1,500 words of markdown at 10 ms a word (streaming cost)
 //   "think ..."                   -> streamed thinking, then a short answer
+//   "tasks ..." / "slow tasks ..." -> a TodoWrite list of three, worked through (Code sessions; TASKS below)
 //   "... cite ..."                -> a web search, then text that cites two pages (cited_text)
 //   "... echo ..."                -> calls the MCP server's echo tool, if offered
 //   "... write the file ..."      -> calls Write on <cwd>/e2e.txt (Code sessions)
@@ -36,6 +37,20 @@ const MODELS = [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'C
   .map(([id, display_name]) => ({ id, display_name, type: 'model', created_at: '2026-01-01T00:00:00Z' }));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// "tasks …" / "slow tasks …" in a Code session: a TodoWrite list of three [task, its activeForm], worked through
+// one call at a time (the statuses of each round), with a pause mid-work (4 s; 15 s when slow)
+export const TASKS = [
+  ['Inspect workspace and available tooling', 'Inspecting the workspace'],
+  ['Write core libs (gfx, ui, sha256, config, logo)', 'Writing core libs'],
+  ['Write window manager, topbar, dock, login', 'Writing the window manager'],
+];
+const TASK_ROUNDS = [
+  ['in_progress', 'pending', 'pending'],
+  ['completed', 'in_progress', 'pending'],
+  ['completed', 'completed', 'in_progress'],
+  ['completed', 'completed', 'completed'],
+];
 
 // a reply with every kind of block markdown has, many times over
 const LONG = Array.from({ length: 12 }, (_, i) => `## Part ${i + 1}\n\nThis paragraph has **bold words**, *italic words*, \`inline code\` and a [link](https://example.com/${i}) in it, `
@@ -116,6 +131,7 @@ async function stream(res, body, mock) {
   const prompt = askedAt < 0 ? '' : userText(body.messages[askedAt].content);
   const rounds = body.messages.slice(askedAt + 1).filter((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result')).length;
   const steps = /^steps\b/i.test(prompt) && mock.cwd;
+  const tasks = /^(slow )?tasks\b/i.test(prompt) && mock.cwd;
   // the person's last message that isn't a tool's result (what they sent beside one is in the same message)
   const lastAsk = body.messages.findLast((m) => m.role === 'user' && !(Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result')));
   const slowSteps = lastAsk && /^slow steps\b/i.test(userText(lastAsk.content)) && mock.cwd;
@@ -145,6 +161,13 @@ async function stream(res, body, mock) {
     }
     stop = 'tool_use';
   } else if (steps && result) await text(['The folder holds two notes that say hello; ', 'nothing else in it mentions them.'], 30);
+  else if (tasks && rounds < TASK_ROUNDS.length) {
+    // mid-work (one done, one in progress, one to do): a pause before the next update, to look at it or Stop it
+    if (rounds === 2) await text(Array.from({ length: /^slow/i.test(prompt) ? 150 : 40 }, (_, i) => `t${i} `), 100);
+    if (gone) { mock.aborted++; return; }
+    tool(`toolu_todo_${n}`, 'TodoWrite', { todos: TASK_ROUNDS[rounds].map((status, i) => ({ content: TASKS[i][0], activeForm: TASKS[i][1], status })) });
+    stop = 'tool_use';
+  } else if (tasks) await text(['All three tasks are done.'], 30);
   else if (result) await text([`Done: ${resultText(result)}`], 0);
   else if (/^slow/i.test(asked)) await text(Array.from({ length: 400 }, (_, i) => `w${i} `), 50);
   else if (/^long/i.test(asked)) await text(LONG.split(/(?<= )/), 10);
