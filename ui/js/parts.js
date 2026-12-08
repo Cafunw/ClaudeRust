@@ -12,6 +12,7 @@ import { findTool } from './mcp_tool_info.js';
 import { reveal, revealAll } from './stream_reveal.js';
 import { citeClick } from './cite_card.js';
 import { isSessionTool, renderSessionCard, sentTo, startResult } from './session_card.js';
+import { isPastTool, pastSummary, pastBody, bindHits } from './session_search.js';
 
 // ------------------------------------------------------------- decorating
 
@@ -211,6 +212,7 @@ function toolSummary(p) {
   if (isSessionTool(p)) return { name: t('sess_label'), arg: i.title || '' };
   if (isSessionTool(p, 'send_message')) return { name: t('sess_sent'), arg: sentTo(p) };
   if (isSessionTool(p, 'list_sessions')) return { name: t('sess_listed'), arg: '' };
+  if (isPastTool(p)) return pastSummary(p);
   switch (p.tool) {
     case 'Bash': return { name: 'Bash', arg: (i.description ? i.description + ' · ' : '') + String(i.command || '').split('\n')[0] };
     case 'Read': return { name: 'Read', arg: shortPath(i.file_path) + (i.offset ? `:${i.offset}` : '') };
@@ -220,7 +222,6 @@ function toolSummary(p) {
     case 'Grep': return { name: 'Grep', arg: `"${i.pattern || ''}"` + (i.path ? ` in ${shortPath(i.path)}` : '') };
     case 'TodoWrite': return { name: t('todos'), arg: '' };
     case 'ExitPlanMode': return { name: t('plan_ready'), arg: '' };
-    case 'conversation_search': return { name: t('searched_chats'), arg: i.query || '' };
     case 'load_tools': return { name: t('loaded_tools'), arg: (i.names || []).join(', ') };
     case 'MultiEdit': return { name: 'Edit', arg: shortPath(i.file_path) + (i.edits ? ` (${i.edits.length})` : '') };
     case 'NotebookEdit': return { name: 'Notebook', arg: shortPath(i.notebook_path) };
@@ -228,7 +229,6 @@ function toolSummary(p) {
     case 'WebFetch': return { name: 'Fetch', arg: i.url || '' };
     case 'WebSearch': return { name: t('searched_web'), arg: i.query || '' };
     case 'Task': case 'Agent': return { name: i.subagent_type || 'Agent', arg: i.description || '' };
-    case 'recent_chats': return { name: t('recent_chats_tool'), arg: '' };
     default:
       // an MCP tool by the title its server gives it
       if (p.server && p.server !== 'anthropic') return { name: findTool(p.server, p.tool)?.title || p.tool, arg: p.server };
@@ -286,6 +286,7 @@ export function setToolProgress(id, text) {
 
 function toolBody(p) {
   const i = p.input || {};
+  if (isPastTool(p)) return pastBody(p);
   switch (p.tool) {
     case 'Bash':
       return `<div class="tool-section"><pre>$ ${esc(i.command || '')}</pre></div>${liveSection(p)}${resultSection(p)}`;
@@ -371,12 +372,13 @@ function renderThinking(el, p, ctx) {
 }
 
 function renderTool(el, p) {
-  const open = el.classList.contains('open');
+  // a past-sessions step opens to its hits
+  const open = el.classList.contains('open') || (isPastTool(p) && !!p.result && !el.dataset.userClosed);
   const sum = toolSummary(p);
   const isTodo = p.tool === 'TodoWrite';
   let stat = '';
   if (p.tool === 'Edit' && p.input) stat = diffStat(lineDiff(p.input.old_string, p.input.new_string));
-  const ic = TOOL_ICONS[p.tool] || (p.server && p.server !== 'anthropic' ? 'plug' : 'wrench');
+  const ic = isPastTool(p) ? 'history' : TOOL_ICONS[p.tool] || (p.server && p.server !== 'anthropic' ? 'plug' : 'wrench');
   el.className = 'tool' + (open || isTodo ? ' open' : '');
   if (p.id) el.dataset.toolId = p.id;
   if (p.status !== 'running') liveOutput.delete(p.id);
@@ -407,6 +409,7 @@ function renderTool(el, p) {
       call('open_in_editor', { path: abs, line: p.input.offset ? Number(p.input.offset) : null }).catch(() => {});
     });
   }
+  if (isPastTool(p)) bindHits(el);
   const pre = el.querySelector('.live-out pre');
   if (pre) pre.scrollTop = pre.scrollHeight;
 }
@@ -649,8 +652,7 @@ export function stepRuns(parts) {
 const STEP_WORDS = {
   Bash: 'cmd', PowerShell: 'cmd', code_execution: 'cmd', bash_code_execution: 'cmd', Read: 'read', NotebookRead: 'read',
   Grep: 'code', Glob: 'code', LS: 'code', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Write: 'write',
-  WebSearch: 'web', WebFetch: 'fetch', Task: 'agent', Agent: 'agent', conversation_search: 'chats', recent_chats: 'chats',
-  load_tools: 'loaded', TodoWrite: 'todo', ExitPlanMode: 'plan',
+  WebSearch: 'web', WebFetch: 'fetch', Task: 'agent', Agent: 'agent', load_tools: 'loaded', TodoWrite: 'todo', ExitPlanMode: 'plan',
 };
 const FILE_WORDS = new Set(['read', 'edit', 'write']);
 // said once however many times they were done ("Searched the code")
@@ -663,6 +665,7 @@ function stepWord(p) {
   if (isSessionTool(p)) return ['sess_start', ''];
   if (isSessionTool(p, 'send_message')) return ['sess_msg', ''];
   if (isSessionTool(p, 'list_sessions')) return ['sess_list', ''];
+  if (isPastTool(p)) return ['chats', ''];
   if (p.server && p.server !== 'anthropic') return ['mcp', p.server];
   const word = STEP_WORDS[p.tool] || 'tool';
   const i = p.input || {};

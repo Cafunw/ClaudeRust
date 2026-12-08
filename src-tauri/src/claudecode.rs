@@ -1374,9 +1374,14 @@ impl From<ChatTools> for SdkTools {
 }
 
 /// What a code session's CLI gets from the app besides its own tools: the session tools (sessions.rs) over its
-/// stdio, and the `--allowedTools` entries of the two that never ask (`start_session` asks unless the mode allows).
-fn code_sdk_tools() -> (Arc<SdkTools>, Vec<String>) {
-    let tools = chat_tools(crate::sessions::mcp_tools());
+/// stdio, with the past-sessions ones (past_chats.rs) while `search` is on, and the `--allowedTools` entries of those
+/// that never ask (`start_session` asks unless the mode allows).
+fn code_sdk_tools(search: bool) -> (Arc<SdkTools>, Vec<String>) {
+    let mut all = crate::sessions::mcp_tools();
+    if search {
+        all.extend(crate::past_chats::mcp_tools());
+    }
+    let tools = chat_tools(all);
     let allowed = tools.iter().filter(|(.., t)| t.name != "start_session").map(|(s, n, _)| format!("mcp__{s}__{n}")).collect();
     (Arc::new(SdkTools::from(tools)), allowed)
 }
@@ -1722,7 +1727,7 @@ async fn launch(st: &AppState, conv: &crate::db::Conversation, settings: &crate:
             args.push("--append-system-prompt".into());
             args.push(block);
         }
-        (sdk_tools, chat_allowed) = code_sdk_tools();
+        (sdk_tools, chat_allowed) = code_sdk_tools(settings.chat_search);
     }
     let budget = crate::engine::turn_budget(conv, settings);
     if budget > 0.0 {
@@ -2394,8 +2399,11 @@ async fn run_once<R: Runtime>(
                         };
                         // Auto mode: approve safe requests without asking.
                         let mode_now = st.db.conv_get(conv_id).ok().and_then(|c| c.options["permission_mode"].as_str().map(String::from)).unwrap_or_default();
-                        // starting a session asks unless the mode allows it; writing to one and listing them never ask
-                        if ours.is_some_and(|t| t.name != "start_session" || crate::sessions::permission(&mode_now) == crate::codetools::Perm::Allow) {
+                        // starting a session asks unless the mode allows it; writing to one and listing them never ask,
+                        // nor do the app's own read-only tools (plan mode asks for every tool)
+                        if ours.is_some_and(|t| t.name != "start_session" || crate::sessions::permission(&mode_now) == crate::codetools::Perm::Allow)
+                            || mcp_tool.is_some_and(|t| app_tool(&t.api_name))
+                        {
                             write_line(&mut stdin, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
                                 "response": {"behavior": "allow", "updatedInput": input, "toolUseID": tool_use_id}}})).await;
                             continue;
@@ -3334,10 +3342,14 @@ mod tests {
 
     #[test]
     fn a_code_session_hosts_the_session_tools_and_only_starting_one_asks() {
-        let (tools, allowed) = code_sdk_tools();
+        let (tools, allowed) = code_sdk_tools(false);
         let names: Vec<(&str, &str)> = tools.tools.iter().map(|(s, n, _)| (s.as_str(), n.as_str())).collect();
         assert_eq!(names, vec![("clauderust_session", "start_session"), ("clauderust_session", "send_message"), ("clauderust_session", "list_sessions")]);
         assert_eq!(allowed, vec!["mcp__clauderust_session__send_message".to_string(), "mcp__clauderust_session__list_sessions".to_string()]);
+        // while searching past sessions is on, its tools too, which never ask
+        let (with, allowed) = code_sdk_tools(true);
+        assert_eq!(with.tools.iter().filter(|(s, ..)| s == crate::past_chats::SERVER).map(|(_, n, _)| n.as_str()).collect::<Vec<_>>(), crate::past_chats::NAMES);
+        assert!(crate::past_chats::NAMES.iter().all(|n| allowed.contains(&format!("mcp__past_chats__{n}"))) && !allowed.iter().any(|a| a.ends_with("start_session")), "{allowed:?}");
         let listed = sdk_mcp_reply(&tools, "clauderust_session", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         assert_eq!(listed["result"]["tools"][0]["inputSchema"]["required"], json!(["title", "brief"]));
         assert!(listed["result"]["tools"].as_array().unwrap().iter().all(|t| t["_meta"]["anthropic/alwaysLoad"] == true), "not deferred behind ToolSearch");
@@ -3370,7 +3382,7 @@ mod tests {
         let mut all = crate::past_chats::mcp_tools();
         all.push(tool(crate::past_chats::SERVER, "query"));
         let (_, allowed) = chat_flags(false, &chat_tools(all), &serde_json::Map::new(), &[]);
-        assert_eq!(allowed, s(&["mcp__past_chats__conversation_search", "mcp__past_chats__recent_chats"]));
+        assert_eq!(allowed, s(&["mcp__past_chats__conversation_search", "mcp__past_chats__recent_chats", "mcp__past_chats__read_conversation"]));
     }
 
     #[test]

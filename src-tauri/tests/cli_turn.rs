@@ -515,8 +515,9 @@ fn a_code_sessions_cli_starts_a_session_through_the_card_and_hears_back_from_it(
         finish(turn).await.unwrap();
         let runs = h.cli.runs();
         let run = &runs[0];
-        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["clauderust_session"])));
-        assert!(run.has(&["--allowedTools", "mcp__clauderust_session__send_message", "mcp__clauderust_session__list_sessions"]), "{:?}", run.args);
+        // (with the past-sessions tools while searching them is on, as it is by default)
+        assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["clauderust_session", "past_chats"])));
+        assert!(run.has(&["--allowedTools", "mcp__clauderust_session__send_message", "mcp__clauderust_session__list_sessions", "mcp__past_chats__conversation_search"]), "{:?}", run.args);
         assert_eq!(run.answer("perm-list")["response"]["behavior"], "allow", "listing never asks");
         assert_eq!(h.events("permission-request").len(), 1);
         // the call made a session linked to this one

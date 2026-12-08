@@ -848,10 +848,28 @@ function userTurns() {
   return cur.order.slice(cur.shown).map((id) => [cur.els.get(id), userText(cur.turns.get(id))]).filter(([el, text]) => el && text);
 }
 
-function jumpTo(el) {
-  el.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+function jumpTo(el, behavior = scrollBehavior()) {
+  el.scrollIntoView({ block: 'start', behavior });
   el.classList.add('flash');
   setTimeout(() => el.classList.remove('flash'), 1200);
+}
+
+/** Scroll to the turn that holds message `id` and flash it, drawing earlier turns when it is among them; whether
+ *  it is on the branch shown. */
+export async function showMessage(id) {
+  const c = cur;
+  if (!c) return false;
+  const holds = (tid) => tid === id || (c.turns.get(tid)?.msg_ids || []).includes(id);
+  const drawn = () => c.order.slice(c.shown).find(holds);
+  if (!drawn()) await showAllEarlier();
+  const tid = cur === c && drawn();
+  const el = tid && c.els.get(tid);
+  if (!el) return false;
+  if (el.classList.contains('parked')) unpark(c, [[el, c.turns.get(tid)]]);
+  // at once: a smooth scroll from the end would follow the end again (onScroll) and be pulled back by the next update
+  c.stick = false;
+  jumpTo(el, 'auto');
+  return true;
 }
 
 function showOutline(anchor) {

@@ -47,7 +47,7 @@ test('the line says what was done, in English', () => {
   assert.equal(stepSummary([search(), tool('load_tools')]), 'Searched the web, loaded tools');
   assert.equal(stepSummary([fetched, tool('WebFetch')]), 'Fetched 2 pages');
   assert.equal(stepSummary([tool('Agent'), tool('Task')]), 'Ran 2 agents');
-  assert.equal(stepSummary([tool('conversation_search'), tool('recent_chats')]), 'Looked through past chats');
+  assert.equal(stepSummary([tool('conversation_search'), tool('recent_chats')]), 'Looked through past sessions');
   assert.equal(stepSummary([tool('TodoWrite'), tool('ExitPlanMode')]), 'Updated the to-do list, made a plan');
   assert.equal(stepSummary([mcp('github', 'get_issue')]), 'Used github');
   assert.equal(stepSummary([mcp('github', 'get_issue'), mcp('github', 'list_prs'), mcp('slack', 'send')]), 'Used github 2 times, used slack');
