@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
-/// (conversation id, title, updated_at, first user message, kind)
-pub type RecentChat = (String, String, i64, String, String);
-
 /// (created_at, conversation id, title, kind, conversation model, message meta)
 pub type UsageRow = (i64, String, String, String, String, String);
 
 /// (text, created_at, conversation title) of a message the user typed
 pub type Prompt = (String, i64, String);
+
+/// (conversation id, message id, created_at, role, excerpt) of a search index hit
+pub type FtsHit = (String, String, i64, String, String);
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -1127,45 +1127,43 @@ impl Db {
         Ok(hits)
     }
 
-    /// Full-text search over past messages (for the conversation_search tool).
-    pub fn search_messages(&self, query: &str, exclude_conv: &str, limit: usize) -> AppResult<Vec<RecentChat>> {
-        let c = self.read_conn();
-        let mut out = vec![];
-        if self.fts {
-            let fq = fts_query(query);
-            if fq.is_empty() {
-                return Ok(out);
-            }
-            let mut st = c.prepare(
-                "SELECT f.conversation_id, c.title, m.created_at, m.role, f.text
-                 FROM messages_fts f JOIN conversations c ON c.id = f.conversation_id
-                 JOIN messages m ON m.id = f.message_id
-                 WHERE messages_fts MATCH ?1 AND f.conversation_id != ?2 ORDER BY rank LIMIT ?3",
-            )?;
-            let rows = st.query_map(params![fq, exclude_conv, limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })?;
-            for r in rows.flatten() {
-                out.push(r);
-            }
+    /// Index hits of `query` in the conversations `ids` (a JSON array of ids), in messages written from `after` up
+    /// to `before` (ms), best first (past_chats.rs). Empty without the index.
+    pub fn fts_hits(&self, query: &str, ids: &str, after: i64, before: i64, limit: usize) -> AppResult<Vec<FtsHit>> {
+        let fq = fts_query(query);
+        if !self.fts || fq.is_empty() {
+            return Ok(vec![]);
         }
-        Ok(out)
-    }
-
-    /// Most recent conversations with their first user message.
-    pub fn recent_with_first_message(&self, exclude_conv: &str, limit: usize) -> AppResult<Vec<(String, String, i64, String)>> {
         let c = self.read_conn();
         let mut st = c.prepare(
-            "SELECT c.id, c.title, c.updated_at,
-                    (SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user'
-                     ORDER BY m.created_at ASC LIMIT 1)
-             FROM conversations c WHERE c.id != ?1 AND c.kind = 'chat' AND c.incognito = 0 ORDER BY c.updated_at DESC LIMIT ?2",
+            "SELECT f.conversation_id, f.message_id, m.created_at, m.role, snippet(messages_fts, 0, '', '', '…', 40)
+             FROM messages_fts f JOIN messages m ON m.id = f.message_id
+             WHERE messages_fts MATCH ?1 AND f.conversation_id IN (SELECT value FROM json_each(?2)) AND m.created_at >= ?3 AND m.created_at < ?4
+             ORDER BY rank LIMIT ?5",
         )?;
-        let rows = st.query_map(params![exclude_conv, limit as i64], |r| {
-            let content: Option<String> = r.get(3)?;
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, content.unwrap_or_default()))
-        })?;
+        let rows = st.query_map(params![fq, ids, after, before, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Every message of a conversation, on every branch and before any compaction, oldest first.
+    pub fn conv_messages(&self, conv_id: &str) -> AppResult<Vec<Message>> {
+        let rows = {
+            let c = self.read_conn();
+            let mut st = c.prepare_cached("SELECT * FROM messages WHERE conversation_id=?1 ORDER BY created_at, rowid")?;
+            let rows = st.query_map([conv_id], RawMessage::from_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows.into_iter().map(RawMessage::parse).collect())
+    }
+
+    /// The content (JSON) of a conversation's first user message.
+    pub fn first_user_content(&self, conv_id: &str) -> AppResult<Option<String>> {
+        let c = self.read_conn();
+        let v = c
+            .prepare_cached("SELECT content FROM messages WHERE conversation_id=?1 AND role='user' ORDER BY created_at, rowid LIMIT 1")?
+            .query_row([conv_id], |r| r.get(0))
+            .optional()?;
+        Ok(v)
     }
 
     // ---------------------------------------------------------------- projects
@@ -1965,11 +1963,11 @@ mod tests {
         let hits = db.search("rust", 10).unwrap();
         assert_eq!(hits.len(), 1);
         let other = db.conv_create("chat", "m", None, None, &json!({})).unwrap();
-        assert_eq!(db.search_messages("rust", &other.id, 5).unwrap().len(), 1);
-        assert_eq!(db.search_messages("rust", &conv.id, 5).unwrap().len(), 0);
-        let recent = db.recent_with_first_message(&other.id, 5).unwrap();
-        assert_eq!(recent.len(), 1);
-        assert!(recent[0].3.contains("u1"));
+        let ids = |v: &[&str]| serde_json::to_string(v).unwrap();
+        assert_eq!(db.fts_hits("rust", &ids(&[&conv.id]), 0, i64::MAX, 5).unwrap().len(), 1);
+        assert_eq!(db.fts_hits("rust", &ids(&[&other.id]), 0, i64::MAX, 5).unwrap().len(), 0);
+        assert!(db.fts_hits("rust", &ids(&[&conv.id]), 5, i64::MAX, 5).unwrap().is_empty(), "written before");
+        assert!(db.first_user_content(&conv.id).unwrap().unwrap().contains("u1"));
         db.conv_delete(&conv.id).unwrap();
         assert!(db.msg_get("u1").is_err());
     }
@@ -2011,8 +2009,7 @@ mod tests {
         assert!(db.search(secret, 10).unwrap().is_empty());
         only_normal(db.search("", 10).unwrap().into_iter().filter(|h| h.kind == "chat").map(|h| h.conversation_id).collect());
         only_normal(db.search_in(word, 10, true).unwrap().into_iter().map(|h| h.conversation_id).collect());
-        only_normal(db.search_messages(word, "", 10).unwrap().into_iter().map(|r| r.0).collect());
-        only_normal(db.recent_with_first_message("", 10).unwrap().into_iter().map(|r| r.0).collect());
+        only_normal(db.fts_hits(word, &serde_json::to_string(&[&normal.id, &inc.id]).unwrap(), i64::MIN, i64::MAX, 10).unwrap().into_iter().map(|r| r.0).collect());
         only_normal(db.assistant_usage_since(0).unwrap().into_iter().map(|r| r.1).collect());
         only_normal(db.artifact_list(10).unwrap().into_iter().map(|a| a.conversation_id).collect());
         only_normal(db.memory_sources(None, true, &[], 0, 10).unwrap().into_iter().map(|c| c.id).collect());

@@ -95,6 +95,8 @@ async function navigate({ name, params = {} }) {
           const c = chat.current();
           if (c) artifacts.openLatestByIdentifier(c.id, c.artifacts, params.artifact);
         }
+        // a past-sessions step's hit (session_search.js): at its message
+        if (params.message) await chat.showMessage(params.message);
         break;
       case 'chats': await renderChats(view); break;
       case 'projects': await renderProjects(view); break;

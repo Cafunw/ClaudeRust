@@ -14,6 +14,8 @@
 //   "... echo ..."                -> calls the MCP server's echo tool, if offered
 //   "... write the file ..."      -> calls Write on <cwd>/e2e.txt (Code sessions)
 //   "... start a session ..."     -> calls start_session (sessions.rs; Code sessions), brief "e2e api child brief"
+//   "... search sessions for <word> ..."   -> calls conversation_search for <word> (past_chats.rs), if offered;
+//   "... search my history for <word> ..."    "my history" searches the session's own (scope "this")
 //   "... broken artifact ..."     -> an HTML artifact whose script throws
 //   "... artifact ..."            -> an HTML artifact: a fragment with no colours of its own
 //   a tool result                 -> "Done: <the result>"
@@ -216,6 +218,10 @@ async function stream(res, body, mock) {
   } else if (/\bstart a session\b/i.test(asked) && tools.includes('start_session')) {
     await text(["I'll start one."], 0);
     tool(`toolu_start_${n}`, 'start_session', { title: 'E2E API child', brief: 'e2e api child brief', worktree: false });
+    stop = 'tool_use';
+  } else if (/\bsearch (sessions|my history) for \S/i.test(asked) && tools.includes('conversation_search')) {
+    const [, where, word] = /\bsearch (sessions|my history) for (\S+)/i.exec(asked);
+    tool(`toolu_search_${n}`, 'conversation_search', { query: word, ...(where === 'my history' ? { scope: 'this' } : {}) });
     stop = 'tool_use';
   } else if (/broken artifact/i.test(asked)) await text(BROKEN.split(/(?<=\n)/), 80);
   else if (/\bartifact\b/i.test(asked)) await text(PAGE.split(/(?<=\n)/), 80);

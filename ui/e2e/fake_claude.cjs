@@ -15,6 +15,8 @@
 //                                         its mode is bypassPermissions, and says "Started: <id>" or "Not started: <why>";
 //                                         "start a slow session" gives a brief the child answers slowly, "start a
 //                                         nested session" one that makes the child start one too
+//       "... search sessions for <word> ..." -> calls the app's conversation_search (past_chats.rs) for <word> without
+//                                         asking (the app allows its own tools), and says "Found <n> hits."
 //       "... get flagged ..."          -> the turn fails as Sonnet 5.5's safeguards flagged it (the text of the owner's screenshot)
 //       "... expired sign-in ..."      -> the turn fails on an OAuth session that expired and couldn't be refreshed
 //       "... hit the usage limit ..."  -> the turn fails on the plan's usage limit, which resets 5pm
@@ -198,6 +200,15 @@ function turns() {
         await step([update('3', 'completed')], ['Updated task #3 status']);
         await say('All three tasks are done.', 0);
       }
+    } else if (/\bsearch sessions for \S/i.test(text)) {
+      const input = { query: /\bsearch sessions for (\S+)/i.exec(text)[1] };
+      const call = { type: 'tool_use', id: `toolu_search_${process.pid}_${++m}`, name: 'mcp__past_chats__conversation_search', input };
+      message(`msg_${process.pid}_search${m}`, [{ type: 'text', text: 'Searching.' }, call]);
+      const r = await ask({ subtype: 'mcp_message', server_name: 'past_chats', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'conversation_search', arguments: input } } });
+      const result = r.response?.mcp_response?.result?.content?.[0]?.text ?? 'no answer';
+      log({ tool: 'conversation_search', result });
+      write({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: result }] }, parent_tool_use_id: null, session_id: sid, uuid: `${call.id}-result` });
+      await say(`Found ${(result.match(/<hit /g) || []).length} hits.`, 0);
     } else if (/\bslow steps\b/i.test(text)) {
       await say(Array.from({ length: 20 }, (_, i) => `w${i}`).join(' '), 100);
       const call = { type: 'tool_use', id: `toolu_steps_${process.pid}_${++m}`, name: 'Bash', input: { command: 'echo e2e', description: 'A step' } };

@@ -204,6 +204,10 @@ pub async fn build_request_context(st: &AppState, conv: &Conversation, settings:
         tools.extend(codetools::definitions(eager));
         tools.push(crate::subagent::definition());
         tools.extend(crate::sessions::definitions());
+        // its own full history and the other sessions (a code session is never incognito)
+        if settings.chat_search {
+            tools.extend(memory_tools(eager));
+        }
         tools.extend(models::web_tools(&model));
         prompts::code_system(&prompts::CodePromptInput {
             cwd: &cwd,
@@ -2244,7 +2248,7 @@ async fn execute_tool<R: Runtime>(
         return (content, out.is_error);
     }
 
-    if crate::past_chats::NAMES.contains(&name) && conv.kind != "code" {
+    if crate::past_chats::NAMES.contains(&name) && settings.chat_search {
         return crate::past_chats::run(st, conv_id, name, input);
     }
 
