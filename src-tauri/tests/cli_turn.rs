@@ -237,7 +237,7 @@ fn result(sid: &str, total_cost: f64) -> Value {
 
 type Events = Arc<Mutex<Vec<(String, Value)>>>;
 
-const EVENTS: [&str; 7] = ["turn", "permission-request", "permission-resolved", "usage-limits-changed", "cc-waiting", "workflows-changed", "notice"];
+const EVENTS: [&str; 8] = ["turn", "permission-request", "permission-resolved", "usage-limits-changed", "cc-waiting", "workflows-changed", "notice", "conversation-updated"];
 
 /// Folders removed when dropped.
 struct TempDirs(Vec<PathBuf>);
@@ -517,7 +517,11 @@ fn a_code_sessions_cli_starts_a_session_through_the_card_and_hears_back_from_it(
         let run = &runs[0];
         // (with the past-sessions tools while searching them is on, as it is by default, and the skill library's)
         assert_eq!((&run.input[0]["request"]["subtype"], &run.input[0]["request"]["sdkMcpServers"]), (&json!("initialize"), &json!(["clauderust_session", "past_chats", "skill_library"])));
-        assert!(run.has(&["--allowedTools", "mcp__clauderust_session__send_message", "mcp__clauderust_session__list_sessions", "mcp__past_chats__conversation_search"]), "{:?}", run.args);
+        assert!(
+            run.has(&["--allowedTools", "mcp__clauderust_session__send_message", "mcp__clauderust_session__list_sessions", "mcp__clauderust_session__set_session_title", "mcp__past_chats__conversation_search"]),
+            "{:?}",
+            run.args
+        );
         assert!(run.has(&["mcp__past_chats__read_conversation", "mcp__skill_library__search_skills"]), "{:?}", run.args);
         assert_eq!(run.answer("perm-list")["response"]["behavior"], "allow", "listing never asks");
         assert_eq!(h.events("permission-request").len(), 1);
@@ -540,6 +544,55 @@ fn a_code_sessions_cli_starts_a_session_through_the_card_and_hears_back_from_it(
         let block = said["message"]["content"][0]["text"].as_str().unwrap();
         assert!(block.starts_with("<session-notes>") && block.contains(&format!("session=\"{}\"", child.id)) && block.contains("\nchild done\n"), "{block}");
         until("the parent's answer", || (h.texts().last() == Some(&text("Noted."))).then_some(())).await;
+    });
+}
+
+#[test]
+fn a_code_sessions_cli_names_its_session_but_never_over_the_persons_name() {
+    block_on(async {
+        let h = Harness::new("code");
+        h.st.db.conv_set_options(&h.conv, &json!({"engine": "claude-code", "permission_mode": "plan"})).unwrap();
+        h.st.settings.write().code_checkpoints = false;
+        let sid = new_id();
+        h.transcript(&sid, 0.0);
+        let args = json!({"title": "**Title:** \"Fix the flaky tests.\""});
+        // plan mode asks for every tool: the app answers for this one itself
+        let turn = |n: &str| {
+            let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "set_session_title", "arguments": args}});
+            vec![
+                read_user(),
+                init(&sid),
+                out(json!({"type": "control_request", "request_id": format!("perm-{n}"), "request": {"subtype": "can_use_tool", "tool_name": "mcp__clauderust_session__set_session_title", "input": args, "tool_use_id": format!("toolu_{n}")}})),
+                read(json!({"type": "control_response", "response": {"request_id": format!("perm-{n}")}})),
+                out(json!({"type": "control_request", "request_id": format!("mcp-{n}"), "request": {"subtype": "mcp_message", "server_name": "clauderust_session", "message": call}})),
+                read(json!({"type": "control_response", "response": {"request_id": format!("mcp-{n}")}})),
+                assistant(&sid, &format!("msg_{n}"), &format!("uuid-{n}"), text("Named.")),
+                result(&sid, 0.01),
+            ]
+        };
+        h.cli.script(vec![turn("1"), turn("2")]);
+        let user = h.say("The tests fail now and then", None);
+        finish(h.start(&user)).await.unwrap();
+        let run = &h.cli.runs()[0];
+        let prompt = &run.args[run.args.iter().position(|a| a == "--append-system-prompt").expect("a system note") + 1];
+        assert_eq!(prompt, clauderust_lib::sessions::NAMING, "the system text says when");
+        assert_eq!(run.answer("perm-1")["response"]["behavior"], "allow", "naming never asks");
+        assert!(h.events("permission-request").is_empty());
+        let r = &run.answer("mcp-1")["response"]["mcp_response"];
+        assert_eq!(r["result"], json!({"content": [{"type": "text", "text": "This session is now named \"Fix the flaky tests\"."}], "isError": false}));
+        assert_eq!(h.st.db.conv_get(&h.conv).unwrap().title, "Fix the flaky tests", "cleaned as titles are");
+        assert!(h.events("conversation-updated").iter().any(|e| e["conversation_id"] == h.conv.as_str()), "the sidebar and the top bar hear of it");
+        // the person renamed it: the agent's next call changes nothing and says so
+        h.st.db.conv_set_title(&h.conv, "Mine").unwrap();
+        let mut o = h.st.db.conv_get(&h.conv).unwrap().options;
+        o["title_by"] = json!("person");
+        h.st.db.conv_set_options(&h.conv, &o).unwrap();
+        let user = h.say("Rename it", None);
+        finish(h.start(&user)).await.unwrap();
+        let run = &h.cli.runs()[1];
+        let said = run.answer("mcp-2")["response"]["mcp_response"]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert_eq!(said, "The person named this session \"Mine\" themselves, so it keeps that name.");
+        assert_eq!(h.st.db.conv_get(&h.conv).unwrap().title, "Mine");
     });
 }
 

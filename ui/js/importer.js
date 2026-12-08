@@ -6,6 +6,7 @@ import { emit } from './store.js';
 import { h, esc, button, errorToast, relTime } from './util.js';
 import { refreshProjects } from './projects.js';
 import { errorText } from './neterr.js';
+import { isScratch } from './sidebar_org.js';
 
 function section(title, desc) {
   const s = h(`<div class="imp-section"><div class="imp-head"><div class="t">${esc(title)}</div>${desc ? `<div class="d">${esc(desc)}</div>` : ''}</div><div class="imp-body"></div></div>`);
@@ -138,7 +139,7 @@ function ccSessions(cc, b) {
     const row = h(`<label class="imp-row ${s.imported ? 'done' : ''}">
       <input type="checkbox" ${s.imported ? 'disabled' : ''}>
       <span class="grow"><span class="n ellipsis" title="${esc(s.title || s.session_id)}">${esc(s.title || s.session_id)}</span>
-        <span class="m small muted ellipsis" title="${esc(`${s.cwd || ''} · ${relTime(s.updated_at)} · ${t(s.prompts === 1 ? 'imp_prompt_one' : 'imp_prompts', { n: s.prompts })}`)}">${icon('folder', 12)} <span>${esc(folder)}</span> · ${esc(relTime(s.updated_at))} · ${esc(t(s.prompts === 1 ? 'imp_prompt_one' : 'imp_prompts', { n: s.prompts }))}</span></span>
+        <span class="m small muted ellipsis" title="${esc(`${s.cwd || ''} · ${relTime(s.updated_at)} · ${t(s.prompts === 1 ? 'imp_prompt_one' : 'imp_prompts', { n: s.prompts })}`)}">${isScratch(s.cwd) ? '' : `${icon('folder', 12)} <span>${esc(folder)}</span> · `}${esc(relTime(s.updated_at))} · ${esc(t(s.prompts === 1 ? 'imp_prompt_one' : 'imp_prompts', { n: s.prompts }))}</span></span>
       ${s.imported ? `<span class="badge">${esc(t('imp_imported'))}</span>` : ''}</label>`);
     const cbx = row.querySelector('input');
     cbx.addEventListener('change', () => { if (cbx.checked) picked.add(s.path); else picked.delete(s.path); sync(); });

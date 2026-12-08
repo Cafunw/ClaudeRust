@@ -3,6 +3,7 @@
 //! when any of its turns ends (`engine::spawn_run`) a note with the start of its last message goes into the
 //! parent's inbox (`options.session_inbox`) and an idle parent is continued with it, within the limits below.
 //! The account engine offers the tools as an SDK-hosted MCP server (`SERVER`), the API engine as its own tools.
+//! `set_session_title` is there too: the agent names its own session (never over a name the person gave it).
 
 use crate::codetools::Perm;
 use crate::commands::{NewConversation, SendReq};
@@ -17,7 +18,9 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Runtime};
 
 pub const SERVER: &str = "clauderust_session"; // CLI names: mcp__clauderust_session__start_session …
-pub const NAMES: [&str; 3] = ["start_session", "send_message", "list_sessions"];
+pub const NAMES: [&str; 4] = ["start_session", "send_message", "list_sessions", "set_session_title"];
+/// When the agent names its session: every Code session's system text, on both engines.
+pub const NAMING: &str = "Name this session with set_session_title as soon as you know what the work is about: 3 to 6 words in the conversation's language, no quotes. Rename it only when the subject has really changed.";
 pub const MAX_DEPTH: u64 = 2; // root 0, its children 1, theirs 2 (which can't start more)
 pub const MAX_WORKING: usize = 4; // sessions working at once in one family (the root's whole tree)
 pub const MAX_AUTO: u64 = 4; // automatic turns in a row in one session with no message from the person
@@ -63,6 +66,15 @@ pub fn definitions() -> Vec<Value> {
             "name": "list_sessions",
             "description": "List the sessions linked to this one: the session that started it, the sessions it started and their siblings, with each one's id, name, state (working, needs_you, idle, failed, stopped, archived), folder and branch.",
             "input_schema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "set_session_title",
+            "description": "Name this session: what the work is about in 3 to 6 words, in the conversation's language, without quotes. The person sees it in the sidebar. It renames only this session, and never over a name the person gave it.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"title": {"type": "string", "description": "3 to 6 words"}},
+                "required": ["title"]
+            }
         }),
     ]
 }
@@ -285,6 +297,7 @@ pub async fn call_tool<R: Runtime>(app: &AppHandle<R>, st: &Arc<AppState>, calle
         "start_session" => start(app, st, caller, input).await,
         "send_message" => send(app, st, caller, input),
         "list_sessions" => list(st, caller),
+        "set_session_title" => set_title(app, st, caller, input),
         _ => Err(format!("Tool {name} is not available.")),
     };
     match r {
@@ -433,6 +446,25 @@ fn list(st: &AppState, caller: &str) -> Result<String, String> {
         out.extend(st.db.conv_children(&p.id).unwrap_or_default().iter().filter(|k| k.id != c.id).map(|k| entry(k, "sibling")));
     }
     Ok(Value::Array(out).to_string())
+}
+
+/// Whether the person named session `c` themselves (a rename, `update_conversation`): the agent's name gives way.
+pub fn person_named(c: &Conversation) -> bool {
+    c.options["title_by"] == "person"
+}
+
+/// `set_session_title`: the caller's own title, cleaned and bounded as every title is; the person's own name stays.
+fn set_title<R: Runtime>(app: &AppHandle<R>, st: &AppState, caller: &str, input: &Value) -> Result<String, String> {
+    let c = st.db.conv_get(caller).map_err(|e| e.to_string())?;
+    if person_named(&c) {
+        return Ok(format!("The person named this session \"{}\" themselves, so it keeps that name.", c.title));
+    }
+    let title = crate::engine::clean_title(input["title"].as_str().unwrap_or_default()).ok_or_else(|| "A title is required.".to_string())?;
+    st.db.conv_set_title(caller, &title).map_err(|e| e.to_string())?;
+    // the sidebar, the top bar and the parent's card and tree follow at once
+    crate::engine::emit_conv_updated(app, caller);
+    changed(app, st, caller);
+    Ok(format!("This session is now named \"{title}\"."))
 }
 
 /// The end of `c`'s last turn: the start of its last answer (or its error), and whether a session started that turn

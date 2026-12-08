@@ -48,11 +48,18 @@ export function nestChildren(list) {
   return out;
 }
 
-/** What a row shows under its title: a Code session's folder, or, for a session Claude started in its
- *  parent's folder (`parent`), its state in words (`state`) instead of the same folder again. */
+/** Whether `path` is a scratch folder Claude Desktop made for a session started without a project
+ *  (`…/scratch-workspaces/<id>/<id>/scratch-2026-11-29-c383eb`; its sessions come here by import): no project to name. */
+export function isScratch(path) {
+  const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+  return /^scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/i.test(parts[parts.length - 1] || '') && parts.slice(0, -1).includes('scratch-workspaces');
+}
+
+/** What a row shows under its title: a Code session's folder (none for a scratch folder: a one-line row), or, for a
+ *  session Claude started in its parent's folder (`parent`), its state in words (`state`) instead of the same folder again. */
 export function rowSub(c, parent, state = '') {
   if (parent && c.cwd && c.cwd === parent.cwd) return { text: state, state: true };
-  return { text: c.kind === 'code' && c.cwd ? c.cwd.split(/[\\/]/).filter(Boolean).pop() || c.cwd : '', state: false };
+  return { text: c.kind === 'code' && c.cwd && !isScratch(c.cwd) ? c.cwd.split(/[\\/]/).filter(Boolean).pop() || c.cwd : '', state: false };
 }
 
 /** Where a conversation dropped on `zone` (a drop zone's section id, '' for

@@ -658,7 +658,7 @@ const en = {
   pasted: 'Pasted', file_too_large: 'File too large', dropping: 'Drop files here to add them to the chat',
   model_unavailable: 'not available with this key', usage: 'Usage', tokens: 'tokens', cost: 'Estimated cost',
   untitled: 'Untitled', today: 'Today', yesterday: 'Yesterday', days_ago: '{n} days ago',
-  folder_missing: 'Choose a folder first', suggestions_write: 'Write', suggestions_learn: 'Learn', suggestions_code: 'Code', suggestions_life: 'Everyday', suggestions_choice: 'Surprise me',
+  folder_missing: 'Choose a folder first', scratch_folder: 'Scratch folder', suggestions_write: 'Write', suggestions_learn: 'Learn', suggestions_code: 'Code', suggestions_life: 'Everyday', suggestions_choice: 'Surprise me',
   prompts_resources: 'Prompts & resources', nothing_here: 'Nothing here yet',
   current_dir: 'Working directory', claude_md: 'CLAUDE.md loaded',
   chat_search_toggle: 'Search and reference past sessions', chat_search_toggle_d: 'Let Claude search and read your past chats and Code sessions in this app, and the earlier history of the one it works in, when it\u2019s helpful. Incognito chats are never searched.',
@@ -924,7 +924,7 @@ const en = {
   steps_web: 'Searched the web', steps_web_n: 'Searched the web {n} times', steps_fetch: 'Fetched a page', steps_fetch_n: 'Fetched {n} pages',
   steps_agent: 'Ran an agent', steps_agent_n: 'Ran {n} agents', steps_chats: 'Looked through past sessions', steps_loaded: 'Loaded tools',
   steps_todo: 'Updated the to-do list', steps_todo_read: 'Checked the to-do list', steps_plan: 'Made a plan', steps_sess_start: 'Started a session', steps_sess_start_n: 'Started {n} sessions',
-  steps_sess_msg: 'Sent a message to a session', steps_sess_msg_n: 'Sent {n} messages to sessions', steps_sess_list: 'Listed the sessions',
+  steps_sess_msg: 'Sent a message to a session', steps_sess_msg_n: 'Sent {n} messages to sessions', steps_sess_list: 'Listed the sessions', steps_sess_title: 'Named the session',
   steps_sl_search: 'Searched the skills', steps_sl_take: 'Took a skill', steps_sl_take_n: 'Took {n} skills',
   steps_mcp: 'Used {name}', steps_mcp_n: 'Used {name} {n} times', steps_tool: 'Used a tool', steps_tool_n: 'Used {n} tools', steps_failed: '{n} failed',
   mcp_tools_of: 'Tools of {name}', mcp_tools_off: '{off} off', mcp_server_off: 'off',
@@ -993,7 +993,7 @@ const en = {
   sess_brief: 'Brief', sess_label: 'Session', sess_open: 'Open', sess_stop: 'Stop',
   sess_state_starting: 'Starting…', sess_state_idle: 'Idle', sess_state_failed: 'Failed', sess_state_stopped: 'Stopped', sess_state_archived: 'Archived',
   sess_started_by: 'Started by {title}', sess_task_from: 'Task from {title}', sess_note_from: 'Note from {title}', sess_message_from: 'Message from {title}',
-  sess_sent: 'Sent a message', sess_listed: 'Listed sessions', sess_gone: 'This session was deleted.',
+  sess_sent: 'Sent a message', sess_listed: 'Listed sessions', sess_titled: 'Named the session', sess_gone: 'This session was deleted.',
 };
 
 const tr = {
@@ -1654,7 +1654,7 @@ const tr = {
   pasted: 'Yapıştırıldı', file_too_large: 'Dosya çok büyük', dropping: 'Sohbete eklemek için dosyaları buraya bırakın',
   model_unavailable: 'bu anahtarla kullanılamıyor', usage: 'Kullanım', tokens: 'token', cost: 'Tahmini maliyet',
   untitled: 'Adsız', today: 'Bugün', yesterday: 'Dün', days_ago: '{n} gün önce',
-  folder_missing: 'Önce bir klasör seçin', suggestions_write: 'Yaz', suggestions_learn: 'Öğren', suggestions_code: 'Kod', suggestions_life: 'Günlük', suggestions_choice: 'Beni şaşırt',
+  folder_missing: 'Önce bir klasör seçin', scratch_folder: 'Geçici klasör', suggestions_write: 'Yaz', suggestions_learn: 'Öğren', suggestions_code: 'Kod', suggestions_life: 'Günlük', suggestions_choice: 'Beni şaşırt',
   prompts_resources: 'İstemler ve kaynaklar', nothing_here: 'Burada henüz bir şey yok',
   current_dir: 'Çalışma dizini', claude_md: 'CLAUDE.md yüklendi',
   chat_search_toggle: 'Geçmiş oturumları ara ve referans ver', chat_search_toggle_d: 'Faydalı olduğunda Claude\u2019un bu uygulamadaki geçmiş sohbetlerinizi ve Code oturumlarınızı, çalıştığı oturumun önceki geçmişini de arayıp okumasına izin verir. Gizli sohbetlerde asla arama yapılmaz.',
@@ -1920,7 +1920,7 @@ const tr = {
   steps_web: 'Web’de arama yaptı', steps_web_n: 'Web’de {n} kez arama yaptı', steps_fetch: 'Bir sayfa getirdi', steps_fetch_n: '{n} sayfa getirdi',
   steps_agent: 'Bir alt ajan çalıştırdı', steps_agent_n: '{n} alt ajan çalıştırdı', steps_chats: 'Geçmiş oturumlara baktı', steps_loaded: 'Araçları yükledi',
   steps_todo: 'Yapılacaklar listesini güncelledi', steps_todo_read: 'Yapılacaklar listesine baktı', steps_plan: 'Bir plan hazırladı', steps_sess_start: 'Bir oturum başlattı', steps_sess_start_n: '{n} oturum başlattı',
-  steps_sess_msg: 'Bir oturuma mesaj gönderdi', steps_sess_msg_n: 'Oturumlara {n} mesaj gönderdi', steps_sess_list: 'Oturumları listeledi',
+  steps_sess_msg: 'Bir oturuma mesaj gönderdi', steps_sess_msg_n: 'Oturumlara {n} mesaj gönderdi', steps_sess_list: 'Oturumları listeledi', steps_sess_title: 'Oturuma ad verdi',
   steps_sl_search: 'Becerilerde aradı', steps_sl_take: 'Bir beceri aldı', steps_sl_take_n: '{n} beceri aldı',
   steps_mcp: '{name} aracını kullandı', steps_mcp_n: '{name} araçlarını {n} kez kullandı', steps_tool: 'Bir araç kullandı', steps_tool_n: '{n} araç kullandı', steps_failed: '{n} başarısız',
   mcp_tools_of: '{name} araçları', mcp_tools_off: '{off} kapalı', mcp_server_off: 'kapalı',
@@ -1989,7 +1989,7 @@ const tr = {
   sess_brief: 'Görev tanımı', sess_label: 'Oturum', sess_open: 'Aç', sess_stop: 'Durdur',
   sess_state_starting: 'Başlıyor…', sess_state_idle: 'Boşta', sess_state_failed: 'Başarısız oldu', sess_state_stopped: 'Durduruldu', sess_state_archived: 'Arşivlendi',
   sess_started_by: 'Başlatan: {title}', sess_task_from: '{title} oturumundan görev', sess_note_from: '{title} oturumundan not', sess_message_from: '{title} oturumundan mesaj',
-  sess_sent: 'Mesaj gönderildi', sess_listed: 'Oturumlar listelendi', sess_gone: 'Bu oturum silindi.',
+  sess_sent: 'Mesaj gönderildi', sess_listed: 'Oturumlar listelendi', sess_titled: 'Oturuma ad verildi', sess_gone: 'Bu oturum silindi.',
 };
 
 const dicts = { en, tr };

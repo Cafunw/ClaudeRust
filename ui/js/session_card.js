@@ -7,6 +7,7 @@ import { t } from './i18n.js';
 import { esc, errorToast } from './util.js';
 import { call, on } from './api.js';
 import { store, emit, on as onUi, modelInfo } from './store.js';
+import { isScratch } from './sidebar_org.js';
 
 export const SESSION_SERVER = 'clauderust_session';
 // what "Do it here" tells Claude (it is for the model, not shown)
@@ -70,7 +71,7 @@ export function sessionCardHtml({ result, row, state, gone, brief }) {
   const folder = (row && row.cwd !== undefined ? row.cwd : result.folder) || '';
   const branch = (row && row.branch !== undefined ? row.branch : result.branch) || '';
   const label = gone ? '' : stateLabel(state);
-  const where = [lastPart(folder), branch].filter(Boolean).join(' · ');
+  const where = [isScratch(folder) ? '' : lastPart(folder), branch].filter(Boolean).join(' · ');
   return `<div class="sess-head">${icon('sparkle', 15)}<span class="sess-name" title="${esc(title)}">${esc(title)}</span>${label ? `<span class="sess-chip ${esc(state)}">${esc(label)}</span>` : ''}</div>
     ${where ? `<div class="sess-where" title="${esc([folder, branch].filter(Boolean).join(' · '))}">${esc(where)}</div>` : ''}
     ${gone ? `<div class="sess-gone">${esc(t('sess_gone'))}</div>` : `<div class="sess-actions"><button class="btn sm" data-a="open" aria-label="${esc(`${t('sess_open')}: ${title}`)}">${icon('external', 13)} ${esc(t('sess_open'))}</button>${live(state) ? `<button class="btn sm ghost" data-a="stop" aria-label="${esc(`${t('sess_stop')}: ${title}`)}">${icon('stop', 13)} ${esc(t('sess_stop'))}</button>` : ''}</div>`}
@@ -85,11 +86,13 @@ export function noteRowsHtml(note) {
     const [pre, post = ''] = t(key, { title: '\u0000' }).split('\u0000');
     return `${pre ? `<span class="note-w">${esc(pre)}</span>` : ''}<span class="note-title">${esc(title || t('sess_label'))}</span>${post ? `<span class="note-w">${esc(post)}</span>` : ''}`;
   };
-  if (note.kind === 'brief') return `<div class="note-row brief"><div class="note-head">${icon('sparkle', 13)}<span class="note-from">${from('sess_task_from', note.title)}</span></div></div>`;
+  // the sender's name now (a session names itself), else the one it had then
+  const named = (id, title) => ((store.conversations || []).find((c) => c.id === id) || {}).title || title;
+  if (note.kind === 'brief') return `<div class="note-row brief"><div class="note-head">${icon('sparkle', 13)}<span class="note-from">${from('sess_task_from', named(note.from, note.title))}</span></div></div>`;
   return (Array.isArray(note.items) ? note.items : []).filter((it) => it && typeof it === 'object').map((it) => {
     const msg = it.kind === 'message';
     const label = msg ? '' : stateLabel(it.state);
-    return `<div class="note-row ${msg ? 'message' : 'turn'}"><div class="note-head">${icon(msg ? 'chat' : 'sparkle', 13)}<span class="note-from">${from(msg ? 'sess_message_from' : 'sess_note_from', it.title)}</span>${label ? `<span class="sess-chip ${esc(it.state)}">${esc(label)}</span>` : ''}</div>${it.text ? `<div class="note-text">${esc(it.text)}</div>` : ''}</div>`;
+    return `<div class="note-row ${msg ? 'message' : 'turn'}"><div class="note-head">${icon(msg ? 'chat' : 'sparkle', 13)}<span class="note-from">${from(msg ? 'sess_message_from' : 'sess_note_from', named(it.from, it.title))}</span>${label ? `<span class="sess-chip ${esc(it.state)}">${esc(label)}</span>` : ''}</div>${it.text ? `<div class="note-text">${esc(it.text)}</div>` : ''}</div>`;
   }).join('');
 }
 
@@ -101,7 +104,7 @@ export function sessionPermission(p) {
   const input = p.input || {};
   const s = p.session || {};
   const where = s.worktree === true ? t('sess_where_worktree') : s.worktree === false ? t('sess_where_same') : t('sess_where_setting');
-  const line = [s.folder ? lastPart(s.folder) : '', where, s.model ? modelInfo(s.model).name : '', s.permission_mode ? t(`mode_${s.permission_mode}`) : ''].filter(Boolean);
+  const line = [s.folder && !isScratch(s.folder) ? lastPart(s.folder) : '', where, s.model ? modelInfo(s.model).name : '', s.permission_mode ? t(`mode_${s.permission_mode}`) : ''].filter(Boolean);
   return {
     title: `${icon('sparkle', 17)} ${esc(t('sess_start_q'))}`,
     detail: `${input.title ? `<div class="sess-perm-title">${esc(input.title)}</div>` : ''}<div class="sess-perm-where" title="${esc(s.folder || '')}">${esc(line.join(' · '))}</div>${input.brief ? `<pre class="sess-perm-brief">${esc(input.brief)}</pre>` : ''}`,

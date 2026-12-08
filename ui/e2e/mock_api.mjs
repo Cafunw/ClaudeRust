@@ -14,6 +14,7 @@
 //   "... echo ..."                -> calls the MCP server's echo tool, if offered
 //   "... write the file ..."      -> calls Write on <cwd>/e2e.txt (Code sessions)
 //   "... start a session ..."     -> calls start_session (sessions.rs; Code sessions), brief "e2e api child brief"
+//   "... name this session <title>" -> calls set_session_title (sessions.rs; Code sessions) with <title>
 //   "... search sessions for <word> ..."   -> calls conversation_search for <word> (past_chats.rs), if offered;
 //   "... search my history for <word> ..."    "my history" searches the session's own (scope "this")
 //   "take the skill <name>"       -> calls search_skills, then take_skill (skill_library.rs), then "Done: <the result>"
@@ -225,6 +226,9 @@ async function stream(res, body, mock) {
   } else if (/\bstart a session\b/i.test(asked) && tools.includes('start_session')) {
     await text(["I'll start one."], 0);
     tool(`toolu_start_${n}`, 'start_session', { title: 'E2E API child', brief: 'e2e api child brief', worktree: false });
+    stop = 'tool_use';
+  } else if (/\bname this session \S/i.test(asked) && tools.includes('set_session_title')) {
+    tool(`toolu_title_${n}`, 'set_session_title', { title: /\bname this session (.+)/i.exec(asked)[1] });
     stop = 'tool_use';
   } else if (/\bsearch (sessions|my history) for \S/i.test(asked) && tools.includes('conversation_search')) {
     const [, where, word] = /\bsearch (sessions|my history) for (\S+)/i.exec(asked);

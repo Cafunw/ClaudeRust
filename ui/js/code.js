@@ -9,6 +9,7 @@ import { createComposer } from './composer.js';
 import { startConversation } from './home.js';
 import { conversationMenu } from './chat.js';
 import { selection } from './bulk_select.js';
+import { isScratch } from './sidebar_org.js';
 
 // a newer render (a double press, or leaving the page) supersedes this one
 let renderSeq = 0;
@@ -19,7 +20,8 @@ export async function renderCode(view, params = {}) {
   let folder = loadLocal().codeFolder || '';
   const sessions = await call('list_conversations', { kind: 'code' }).catch(() => []);
   if (stale()) return;
-  const recentFolders = [...new Set(sessions.map((s) => s.cwd).filter(Boolean))].slice(0, 6);
+  // (a scratch folder is no project to start in)
+  const recentFolders = [...new Set(sessions.map((s) => s.cwd).filter((f) => f && !isScratch(f)))].slice(0, 6);
   if (!folder && recentFolders.length) folder = recentFolders[0];
   const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 
@@ -160,7 +162,8 @@ export async function renderSessions(view) {
     if (!shown.length) { list.innerHTML = `<div class="muted small" style="padding:10px 2px">${esc(t(sessions.length ? 'no_results' : 'no_sessions'))}</div>`; sel.decorate(); return; }
     const groups = new Map();
     for (const s of shown) {
-      const k = s.cwd || '';
+      // scratch folders go with the sessions that have none: no project to group by
+      const k = isScratch(s.cwd) ? '' : s.cwd || '';
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(s);
     }
@@ -170,7 +173,7 @@ export async function renderSessions(view) {
       for (const s of items) {
         const status = statusOf(s.id);
         // the folder's name (the whole path in the tooltip): a long path no longer runs over the row
-        const row = h(`<button class="list-item" data-id="${esc(s.id)}" title="${esc(s.cwd || '')}">${icon('terminal', 16)}<div class="grow" style="min-width:0"><div class="t ellipsis">${esc(s.title || t('untitled'))}</div><div class="d mono ellipsis">${grouped || !s.cwd ? '' : `${esc(s.cwd.split(/[\\/]/).filter(Boolean).pop() || s.cwd)} · `}${relTime(s.updated_at)}${s.engine === 'claude-code' ? ' · Claude Code' : ''}</div></div><span class="sess-status ${status}">${status ? esc(t('sess_' + status)) : ''}</span><span class="icon-btn sm more">${icon('more', 16)}</span></button>`);
+        const row = h(`<button class="list-item" data-id="${esc(s.id)}" title="${esc(s.cwd || '')}">${icon('terminal', 16)}<div class="grow" style="min-width:0"><div class="t ellipsis">${esc(s.title || t('untitled'))}</div><div class="d mono ellipsis">${grouped || !s.cwd || isScratch(s.cwd) ? '' : `${esc(s.cwd.split(/[\\/]/).filter(Boolean).pop() || s.cwd)} · `}${relTime(s.updated_at)}${s.engine === 'claude-code' ? ' · Claude Code' : ''}</div></div><span class="sess-status ${status}">${status ? esc(t('sess_' + status)) : ''}</span><span class="icon-btn sm more">${icon('more', 16)}</span></button>`);
         const menu = () => conversationMenu(row.querySelector('.more'), s, { onChange: () => renderSessions(view), onDelete: () => renderSessions(view), onSelect: () => sel.enter(s.id) });
         row.addEventListener('click', (e) => {
           if (sel.click(e, s.id)) return;

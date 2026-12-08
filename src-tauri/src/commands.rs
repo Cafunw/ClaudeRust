@@ -860,6 +860,8 @@ pub async fn update_conversation(app: AppHandle, state: St<'_>, req: ConvUpdate)
     let st = state.inner().clone();
     if let Some(t) = &req.title {
         st.db.conv_set_title(&req.id, t.trim())?;
+        // the person's own name, which the agent's set_session_title leaves; clearing it gives naming back
+        engine::try_update_conv_options(&st, &req.id, |o| o["title_by"] = if t.trim().is_empty() { Value::Null } else { json!("person") })?;
     }
     if let Some(s) = req.starred {
         st.db.conv_set_starred(&req.id, s)?;
@@ -2874,7 +2876,8 @@ pub async fn run_routine(app: &AppHandle, st: &Arc<AppState>, r: &crate::routine
             }
         }
     }
-    let mut options = json!({"permission_mode": r.permission_mode, "routine_id": r.id, "worktree": r.worktree});
+    // a run keeps the routine's name (set below), as one the person gave it
+    let mut options = json!({"permission_mode": r.permission_mode, "routine_id": r.id, "worktree": r.worktree, "title_by": "person"});
     if !r.engine.is_empty() {
         options["engine"] = json!(r.engine);
     }

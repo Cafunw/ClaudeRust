@@ -23,7 +23,7 @@ import { announce, streamAnnouncer } from './a11y.js';
 import { speechText, readAloud, readingKey, stopReading, readAloudAvailable, onVoicesReady } from './readaloud.js';
 import { limitBanner } from './usage_limits.js';
 import { researchLine, researchQuery } from './research_ui.js';
-import { orgSupported, setPinned, setUnread, setSection, setArchived, opened } from './sidebar_org.js';
+import { orgSupported, setPinned, setUnread, setSection, setArchived, opened, isScratch } from './sidebar_org.js';
 import { newSection } from './sidebar.js';
 import { permissionInfo } from './mcp_tool_info.js';
 import { noteRowsHtml, showsBubble, sessionPermission, permissionAnswer } from './session_card.js';
@@ -228,7 +228,10 @@ function renderTopbar() {
     cur.topEl.append(crumb, h(`<span class="muted">/</span>`));
   }
   if (c.kind === 'code' && c.cwd) {
-    const chip = h(`<button class="crumb" title="${esc(c.cwd)}">${icon('terminal', 15)}<span class="code-topinfo ellipsis" style="max-width:260px">${esc(c.cwd.split(/[\\/]/).filter(Boolean).pop() || c.cwd)}</span></button>`);
+    // a scratch folder has no project to name: the icon alone opens the same menu
+    const chip = isScratch(c.cwd)
+      ? h(`<button class="crumb" title="${esc(`${t('scratch_folder')} — ${c.cwd}`)}" aria-label="${esc(t('scratch_folder'))}">${icon('terminal', 15)}</button>`)
+      : h(`<button class="crumb" title="${esc(c.cwd)}">${icon('terminal', 15)}<span class="code-topinfo ellipsis" style="max-width:260px">${esc(c.cwd.split(/[\\/]/).filter(Boolean).pop() || c.cwd)}</span></button>`);
     chip.onclick = () => showMenu(chip, [
       { header: c.cwd },
       { label: t('folder_editor'), icon: 'external', onClick: () => call('open_in_editor', { path: c.cwd, line: null }).catch(errorToast) },
