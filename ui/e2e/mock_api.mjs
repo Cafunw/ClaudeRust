@@ -24,6 +24,8 @@
 //   anything else                 -> "Answer <n> to <text>. ..." in pieces
 // A request for the next message the person may send (prompt_suggest.rs) gets SUGGESTION (TR_SUGGESTION when the
 // exchange is in Turkish) and is kept in `suggestions`; any other non-streaming request gets a title.
+// A side question (/btw, side_question.rs: Claude Code's reminder, then the question) is kept in `sides`, not in
+// `requests`, and streams "Side answer to <question>: …" in pieces.
 import http from 'node:http';
 import path from 'node:path';
 
@@ -82,6 +84,13 @@ function userText(content) {
   return content.filter((b) => b.type === 'text' && !b.text.startsWith('<system-reminder>')).map((b) => b.text).join('\n');
 }
 
+/** The question of a side question (the blocks after Claude Code's side-question reminder), or null. */
+export function sideQuestion(body) {
+  const blocks = Array.isArray(body.messages?.at(-1)?.content) ? body.messages.at(-1).content : [];
+  const at = blocks.findIndex((b) => b.type === 'text' && b.text.startsWith('<system-reminder>This is a side question'));
+  return at < 0 ? null : blocks.slice(at + 1).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+}
+
 function resultText(r) {
   return typeof r.content === 'string' ? r.content : (r.content || []).map((c) => c.text || '').join('');
 }
@@ -123,6 +132,15 @@ async function stream(res, body, mock) {
   };
   const n = mock.requests.length;
   send({ type: 'message_start', message: { id: `msg_${n}`, type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: 10, output_tokens: 1 } } });
+  const side = sideQuestion(body);
+  if (side !== null) {
+    await text(`Side answer to ${side}: the **reply** goes on.`.split(/(?<= )/), 150);
+    if (gone) { mock.aborted++; return; }
+    send({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 9 } });
+    send({ type: 'message_stop' });
+    res.end();
+    return;
+  }
   const last = body.messages[body.messages.length - 1];
   const result = Array.isArray(last.content) && last.content.find((b) => b.type === 'tool_result');
   const asked = userText(last.content);
@@ -246,10 +264,10 @@ async function stream(res, body, mock) {
 export const ECHO_TOOL = { name: 'echo', description: 'Echo the text back', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } };
 
 /** Start the mock on a free port. `requests` gets the body of every
- *  streaming Messages request and `suggestions` of every request for a suggested next message; set `cwd` for
+ *  streaming Messages request but side questions (`sides`), and `suggestions` of every request for a suggested next message; set `cwd` for
  *  the Write tool's folder, `noTitles` to refuse title requests, and `mcpTools` for the MCP server's tools. */
 export async function startMock() {
-  const mock = { url: '', requests: [], suggestions: [], mcpCalls: [], mcpTools: [ECHO_TOOL], aborted: 0, rejected: 0, cwd: null, noTitles: false, close: null };
+  const mock = { url: '', requests: [], sides: [], suggestions: [], mcpCalls: [], mcpTools: [ECHO_TOOL], aborted: 0, rejected: 0, cwd: null, noTitles: false, close: null };
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
@@ -283,7 +301,7 @@ export async function startMock() {
       json(res, 200, { id: 'msg_title', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: TITLE }], stop_reason: 'end_turn', usage: { input_tokens: 5, output_tokens: 2 } });
       return;
     }
-    mock.requests.push(body);
+    (sideQuestion(body) === null ? mock.requests : mock.sides).push(body);
     await stream(res, body, mock);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

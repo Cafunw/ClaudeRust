@@ -78,7 +78,7 @@ export function commandOf(text) {
 // then, they wait in the queue and are run as commands when their turn comes (chat.js sendQueued).
 const RUN_NOW = new Set(['auto-compact', 'doctor', 'model', 'effort', 'fast', 'ultracode', 'permissions', 'theme', 'skills', 'keybindings', 'login', 'logout',
   'config', 'mcp', 'context', 'cost', 'usage', 'budget', 'rename', 'copy', 'export', 'diff', 'terminal', 'changes', 'tasks', 'workflows',
-  'artifacts', 'plugins', 'resume', 'help', 'shortcuts', 'todos', 'hooks', 'memory', 'watch', 'schedule']);
+  'artifacts', 'plugins', 'resume', 'help', 'shortcuts', 'todos', 'hooks', 'memory', 'watch', 'schedule', 'btw']);
 
 /** Whether `text` is one of the app's commands that runs at once while a turn runs. */
 export const runsNow = (text) => RUN_NOW.has((commandOf(text) || {}).name);
@@ -89,7 +89,7 @@ export const runsNow = (text) => RUN_NOW.has((commandOf(text) || {}).name);
  * expanded), or null when it isn't a command.
  */
 /** Commands that act on an existing session's state. */
-const SESSION_ONLY = new Set(['compact', 'context', 'cost', 'budget', 'clear', 'hooks', 'memory', 'todos', 'watch', 'rename', 'branch', 'copy', 'export']);
+const SESSION_ONLY = new Set(['compact', 'context', 'cost', 'budget', 'clear', 'hooks', 'memory', 'todos', 'watch', 'rename', 'branch', 'copy', 'export', 'btw']);
 
 export async function handle(text, ctx) {
   const p = parse(text);
