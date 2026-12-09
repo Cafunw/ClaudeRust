@@ -43,7 +43,7 @@ Kontrol edilemeyenler: Desktop's window cannot be screenshotted, so Desktop beha
 ### Stability and crash resistance (22.25/25)
 
 - **-1.5** Deleting a chat that ran on the Claude account does not delete its data. The full CLI transcript and the per-conversation system-prompt file (with project knowledge and profile preferences) stay on disk indefinitely. This is a data-retention and privacy defect.
-  - Kanıt: claudecode.rs:263-266 and 925 write <data>/chat-cli/system-<conv_id>.txt, which is never removed (grep: no remove_file in claudecode.rs). delete_conversation (commands.rs:719-742) does not touch the CLI session. ~/.claude/projects/C--Users-xldyt-AppData-Roaming-dev-clauderust-designdev-chat-cli/ still held 9 transcripts from earlier runs whose app data had already been deleted, plus the one my live turn created.
+  - Kanıt: claudecode.rs:263-266 and 925 write <data>/chat-cli/system-<conv_id>.txt, which is never removed (grep: no remove_file in claudecode.rs). delete_conversation (commands.rs:719-742) does not touch the CLI session. ~/.claude/projects/C--Users-<user>-AppData-Roaming-dev-clauderust-designdev-chat-cli/ still held 9 transcripts from earlier runs whose app data had already been deleted, plus the one my live turn created.
 
 - **-0.75** Stalled streams are not detected. A connection that dies silently (sleep/resume, network switch) keeps the reply spinning for up to 10 minutes. There is no idle or ping watchdog.
   - Kanıt: anthropic.rs:72: .read_timeout(Duration::from_secs(600)) is the only stream timeout. My mock 'hang' stream (message_start, then silence) stayed 'responding' until I pressed Stop.
@@ -282,7 +282,7 @@ I ran clippy, cargo test, eslint, the UI tests and the project's own e2e suite a
 To drive streaming without spending money, I wrote my own Messages-API mock in the scratchpad (scenarios: long, artifacts, drop, hang, err500) and pointed the dev copy and the release copy at it, using the repo's documented test key in the CLAUDERUST_API_KEY env var. No real key was entered and nothing was written to the keyring. I also ran 2 live Haiku 5.5 low-effort turns through the Claude-account (CLI) path.
 I built an unsigned release copy (identifier dev.clauderust.evalcopy, target-eval) and launched it with CDP on port 9334. On it I measured first paint, working set, private bytes and CPU of the process tree, and IPC volume, by counting 'turn' events in the page. I tested a synthetic 600-exchange conversation inserted with SQLite, killed the process mid-stream to check data loss, took screenshots of both themes and a narrow window, and checked MCP settings with working, broken and unreachable servers, keyboard shortcuts, search, and the artifact panel, inspecting the artifact iframe over CDP.
 I compared against Claude Desktop 6.18355 through its process memory and CPU and grep -a of app.asar and ion-dist.asar for feature strings (MCP Apps, custom connectors, Try fixing, xlsx/pptx, screenshots, project_knowledge_search).
-Cleanup: I stopped only my own dev and eval process trees and the mock, and deleted %APPDATA% and %LOCALAPPDATA% \dev.clauderust.designdev and \dev.clauderust.evalcopy as well as D:\ClaudeRust\target-eval. The owner's target\release process (pid 13716) was never touched, and the repository is unchanged except for the owner's pre-existing PROJECT_PROGRESS.md modification. My working files are in C:\Users\xldyt\AppData\Local\Temp\claude\b19ddb4b09d05f83\747baec6-ad7e-4440-baa9-57ceec9c11a3\scratchpad\eval2\ev3.
+Cleanup: I stopped only my own dev and eval process trees and the mock, and deleted %APPDATA% and %LOCALAPPDATA% \dev.clauderust.designdev and \dev.clauderust.evalcopy as well as D:\ClaudeRust\target-eval. The owner's target\release process (pid 13716) was never touched, and the repository is unchanged except for the owner's pre-existing PROJECT_PROGRESS.md modification. My working files are in %TEMP%\claude\b19ddb4b09d05f83\747baec6-ad7e-4440-baa9-57ceec9c11a3\scratchpad\eval2\ev3.
 
 ## Puansız notlar (kapsam dışı Claude Desktop özellikleri)
 
@@ -293,7 +293,7 @@ Cleanup: I stopped only my own dev and eval process trees and the mock, and dele
 - There are no first-party connectors (Gmail, Drive, Calendar and others) and no artifact publishing or sharing.
 - The UI has 2 languages (en, tr) against Desktop's larger set.
 - Quick Entry, tray, clauderust:// deep links and the Tauri auto-updater do exist, so they are not gaps.
-- Housekeeping: my 2 live Haiku turns (about $0.0006 in total) left one CLI transcript, 4214fb1f-….jsonl, in ~/.claude/projects/C--Users-xldyt-AppData-Roaming-dev-clauderust-designdev-chat-cli/, a folder of the owner's that already held 9 files from earlier runs. I did not delete anything there.
+- Housekeeping: my 2 live Haiku turns (about $0.0006 in total) left one CLI transcript, 4214fb1f-….jsonl, in ~/.claude/projects/C--Users-<user>-AppData-Roaming-dev-clauderust-designdev-chat-cli/, a folder of the owner's that already held 9 files from earlier runs. I did not delete anything there.
 
 ## Ölçümler
 
