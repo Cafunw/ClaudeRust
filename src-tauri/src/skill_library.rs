@@ -461,10 +461,12 @@ fn content(s: &Skill, added_now: bool) -> String {
 fn read_file(s: &Skill, rel: &str) -> (String, bool) {
     let root = Path::new(&s.path);
     let missing = || (format!("The skill “{}” has no file “{rel}”.", s.name), true);
-    if Path::new(rel).is_absolute() || rel.split(['/', '\\']).any(|p| p == ".." || p.contains(':')) {
+    // the model may write either separator, and `\` is none on Linux and macOS: one form, checked and joined
+    let rel = rel.replace('\\', "/");
+    if rel.starts_with('/') || rel.split('/').any(|p| p == ".." || p.contains(':')) {
         return missing();
     }
-    let (Ok(top), Ok(file)) = (root.canonicalize(), root.join(rel).canonicalize()) else { return missing() };
+    let (Ok(top), Ok(file)) = (root.canonicalize(), root.join(&rel).canonicalize()) else { return missing() };
     if !file.starts_with(&top) || !file.is_file() {
         return missing();
     }
@@ -473,7 +475,7 @@ fn read_file(s: &Skill, rel: &str) -> (String, bool) {
         return (format!("{rel} is {}: read parts of it with your file tools ({}).", crate::util::human_size(len), file.display()), true);
     }
     match read_text(&file) {
-        Some(t) => (format!("<skill_file skill=\"{}\" path=\"{}\">\n{t}\n</skill_file>", attr(&s.name), attr(rel)), false),
+        Some(t) => (format!("<skill_file skill=\"{}\" path=\"{}\">\n{t}\n</skill_file>", attr(&s.name), attr(&rel)), false),
         None => (format!("{rel} isn't text ({}); use it from {} with your tools.", crate::util::human_size(len), file.display()), true),
     }
 }
@@ -779,11 +781,35 @@ mod tests {
         assert!(c.contains("scripts/fill.py (8 B)") && c.contains("SKILL.md (") && !c.contains(MARKER), "{c}");
         assert!(!content(&s, false).contains("added_now"));
         assert_eq!(read_file(&s, "scripts/fill.py"), ("<skill_file skill=\"demo-skill\" path=\"scripts/fill.py\">\nprint(1)\n</skill_file>".into(), false));
-        assert!(read_file(&s, "scripts\\fill.py").0.contains("print(1)"));
+        // a Windows-style path reads the same file on every system
+        assert_eq!(read_file(&s, "scripts\\fill.py"), read_file(&s, "scripts/fill.py"));
         for bad in ["../secret.txt", "..\\secret.txt", t.join("secret.txt").to_str().unwrap(), "nope.md", "scripts"] {
             assert!(read_file(&s, bad).1, "{bad}");
         }
         assert!(read_file(&s, "font.ttf").0.contains("isn't text"));
+        let _ = std::fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn a_take_refuses_paths_out_of_the_folder_written_with_either_separator() {
+        let t = temp("refuse");
+        let dir = t.join("demo");
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("SKILL.md"), MD).unwrap();
+        std::fs::write(t.join("secret.txt"), "TOP-SECRET").unwrap();
+        let s = skill("demo-skill", "personal", true, dir.to_str().unwrap());
+        // most of these reach a real file once `\` is a separator, so only the check keeps them out, on every system
+        let abs = t.join("secret.txt").to_string_lossy().into_owned();
+        let (abs_fwd, abs_back) = (abs.replace('\\', "/"), abs.replace('/', "\\"));
+        let bad = [
+            "../secret.txt", "..\\secret.txt", "scripts/../../secret.txt", "scripts\\..\\..\\secret.txt", "..\\..\\x", "../x",
+            abs.as_str(), abs_fwd.as_str(), abs_back.as_str(), "/etc/hosts", "\\Windows\\win.ini", "\\\\server\\share\\x",
+            "C:\\Windows\\win.ini", "C:/Windows/win.ini", "C:secret.txt",
+        ];
+        for p in bad {
+            let (text, refused) = read_file(&s, p);
+            assert!(refused && !text.contains("TOP-SECRET"), "{p}: {text}");
+        }
         let _ = std::fs::remove_dir_all(t);
     }
 }

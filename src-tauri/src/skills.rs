@@ -223,20 +223,23 @@ fn open_archive(path: &Path) -> AppResult<(zip::ZipArchive<std::io::Cursor<Vec<u
     let mut total: u64 = 0;
     for i in 0..zip.len() {
         let e = zip.by_index(i).map_err(|e| AppError::msg(e.to_string()))?;
-        let Some(rel) = e.enclosed_name() else {
+        // archive tools write either separator, and `\` is none on Linux and macOS: split on both, so an
+        // archive unpacks the same everywhere and the check below sees the parts that are written
+        let name = e.name().replace('\\', "/");
+        let parts: Vec<String> = name.split('/').filter(|p| !p.is_empty() && *p != ".").map(str::to_string).collect();
+        if name.contains('\0') || name.starts_with('/') || parts.iter().any(|p| p == "..") {
             return Err(AppError::msg(format!("The skill file has a path outside its folder: {}", e.name())));
-        };
+        }
         if e.is_symlink() {
             return Err(AppError::msg(format!("The skill file has a link, which isn't installed: {}", e.name())));
         }
-        if e.is_dir() {
+        if e.is_dir() || name.ends_with('/') || parts.is_empty() {
             continue;
         }
         total = total.saturating_add(e.size());
         if total > MAX_UNPACKED_BYTES {
             return Err(AppError::msg(format!("The skill unpacks to more than {}.", crate::util::human_size(MAX_UNPACKED_BYTES))));
         }
-        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         // archive tools add these; they aren't the skill's
         if parts.iter().any(|p| p == "__MACOSX" || p == ".DS_Store") {
             continue;
@@ -490,6 +493,12 @@ mod tests {
         assert_eq!(read_settings(&project.join(".claude/settings.local.json")).unwrap()["skillOverrides"], json!({}));
         uninstall("pdf-tools", "project", Some(p)).unwrap();
         assert!(!project.join(".claude/skills/pdf-tools").exists());
+        // an archive a Windows tool wrote with `\` shows and unpacks the same on every system
+        zip_of(&file, &[("pdf-tools\\SKILL.md", MD), ("pdf-tools\\scripts\\x.py", &b"print(1)"[..]), ("pdf-tools\\scripts\\", &b""[..])]);
+        let pv = preview(&file, "project", Some(p)).unwrap();
+        assert_eq!(pv["files"], json!([{"path": "SKILL.md", "size": MD.len()}, {"path": "scripts/x.py", "size": 8}]));
+        install(&file, "project", Some(p), pv["sha256"].as_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read(project.join(".claude/skills/pdf-tools/scripts/x.py")).unwrap(), b"print(1)");
         let _ = std::fs::remove_dir_all(t);
     }
 
@@ -504,6 +513,13 @@ mod tests {
         };
         refused(&[("../evil/SKILL.md", MD)], "outside its folder");
         refused(&[("/abs/SKILL.md", MD)], "outside its folder");
+        // the same written with `\`, refused on every system (on Linux `\` is no separator of its own)
+        refused(&[("..\\evil\\SKILL.md", MD)], "outside its folder");
+        refused(&[("SKILL.md", MD), ("scripts\\..\\..\\x.py", &b""[..])], "outside its folder");
+        refused(&[("\\abs\\SKILL.md", MD)], "outside its folder");
+        refused(&[("\\\\server\\share\\SKILL.md", MD)], "outside its folder");
+        refused(&[("C:\\evil\\SKILL.md", MD)], "can't install as it is");
+        refused(&[("C:/evil/SKILL.md", MD)], "can't install as it is");
         refused(&[("readme.txt", &b"no skill"[..])], "needs a SKILL.md");
         refused(&[("a/SKILL.md", MD), ("b/SKILL.md", MD)], "needs a SKILL.md");
         refused(&[("SKILL.md", &b"---\nname: ../up\n---"[..])], "can't be a skill's name");
