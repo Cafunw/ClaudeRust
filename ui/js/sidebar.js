@@ -227,7 +227,8 @@ function accountMenu(anchor) {
   showMenu(anchor, [
     { header: store.settings.full_name || displayName() || 'ClaudeRust' },
     ...(pendingUpdate() ? [{ label: t('upd_menu', { v: pendingUpdate().version }), icon: 'download', onClick: showUpdates }, { sep: true }] : []),
-    ...(incognitoSupported() ? [{ label: t('incog_new'), icon: 'eyeOff', right: keymap.shown('incognito'), onClick: newIncognitoChat }] : []),
+    // (an incognito chat is a chat: not offered in the Code tab)
+    ...(incognitoSupported() && store.appMode !== 'code' ? [{ label: t('incog_new'), icon: 'eyeOff', right: keymap.shown('incognito'), onClick: newIncognitoChat }] : []),
     { label: t('settings'), icon: 'settings', right: keymap.shown('settings'), onClick: () => emit('open-settings', 'general') },
     { label: t('language'), icon: 'lang', keepOpen: true, onClick: () => showMenu(anchor, LANGUAGES.map((l) => ({
       label: l.name, checked: (store.settings.language || 'auto') === l.id,
