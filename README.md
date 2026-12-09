@@ -1,5 +1,7 @@
 # ClaudeRust
 
+[![CI](https://github.com/Cafunw/ClaudeRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Cafunw/ClaudeRust/actions/workflows/ci.yml?query=branch%3Amain) [![Release](https://img.shields.io/github/v/release/Cafunw/ClaudeRust)](https://github.com/Cafunw/ClaudeRust/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 **Claude API için Rust ile yazılmış, resmi olmayan hafif bir masaüstü istemcisi.**
 _An unofficial, lightweight desktop client for the Claude API, written in Rust (Tauri 2)._ — [English below](#english)
 
@@ -175,6 +177,8 @@ Arayüz dosyaları (`ui/`) ikili dosyaya gömülür: arayüzde değişiklik yapt
 
 MIT — bkz. [LICENSE](LICENSE). Uygulamaya dahil edilen üçüncü taraf yazılımların lisansları [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) dosyasında ve Ayarlar → Hakkında → *Açık kaynak lisansları* bölümündedir. "Claude", Anthropic'in ticari markasıdır; ClaudeRust Anthropic ile bağlantılı değildir.
 
+Katkılar aynı lisansla kabul edilir; nasıl katkıda bulunulacağı [CONTRIBUTING.md](CONTRIBUTING.md)'de, topluluk kuralları [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)'dedir.
+
 Güvenlik açıklarını herkese açık bir issue yerine [SECURITY.md](SECURITY.md)'de anlatıldığı gibi özel olarak bildirin.
 
 ---
@@ -254,7 +258,7 @@ ui/                 index.html, css/app.css, js/*.js + js/panes/*.js (ES modules
 Conversation history is sent back to the API append-only and unchanged (thinking blocks, server tool results and fallback markers included), so prompt caching and preserved thinking keep working across tool loops, branches and model switches.
 
 ### License
-MIT — see [LICENSE](LICENSE). Contributions are accepted under the same license.
+MIT — see [LICENSE](LICENSE). Contributions are accepted under the same license; [CONTRIBUTING.md](CONTRIBUTING.md) explains how, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) applies.
 
 Please report security issues privately, as described in [SECURITY.md](SECURITY.md).
 

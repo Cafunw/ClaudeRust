@@ -1,0 +1,75 @@
+name: Bug report
+description: Report something in ClaudeRust that doesn't work as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please don't report security problems here: see [SECURITY.md](https://github.com/Cafunw/ClaudeRust/blob/main/SECURITY.md) for the private way.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows the problem.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ClaudeRust version
+      description: Settings → About shows it.
+      placeholder: "0.1.14"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-details
+    attributes:
+      label: System and installer
+      description: The system's version, and the installer you used (.exe, .msi, .dmg, .deb, .rpm, .AppImage) or "built from source".
+      placeholder: "Windows 11 24H2, .exe"
+    validations:
+      required: false
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Where it happened
+      multiple: true
+      options:
+        - A chat with an API key
+        - A chat on the Claude account (Claude Code CLI)
+        - A Code session with an API key
+        - A Code session on the Claude account (Claude Code CLI)
+        - An OpenAI-compatible endpoint (local model)
+        - Settings, import or something else
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics or logs
+      description: Settings → About → Diagnostics → *Copy diagnostics* copies a report with keys, tokens, e-mail addresses and your home folder taken out. Please check that nothing private is left before you paste it.
+      render: text
+    validations:
+      required: false
