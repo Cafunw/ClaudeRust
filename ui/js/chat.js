@@ -476,12 +476,18 @@ function appendOptimisticUser(text, atts) {
   scrollToBottom(true);
 }
 
+// reloads are drawn in the order they were asked for: get_conversation calls run side by side, and the answer of
+// one asked before an edit (a turn's end reloads too) can come after the edit's, with the branch it replaced
+let reloadSeq = 0;
+let drawnSeq = 0;
 export async function reload() {
   if (cur) cur.colEl.querySelectorAll('.compact-divider.pending').forEach((x) => x.remove());
   if (!cur) return;
   const id = cur.id;
+  const seq = ++reloadSeq;
   const data = await fetchConversation(id);
-  if (!cur || cur.id !== id) return;
+  if (!cur || cur.id !== id || seq < drawnSeq) return;
+  drawnSeq = seq;
   cur.conv = data.conversation;
   cur.more = !!data.more;
   cur.earlier = data.earlier_artifacts || [];

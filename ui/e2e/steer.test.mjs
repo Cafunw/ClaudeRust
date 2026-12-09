@@ -172,12 +172,32 @@ test('a command of the app typed with Enter during a reply is the app\'s: it wai
 
 test('a message sent to the agent can be edited and retried like any other, and shows after a reload', { skip, timeout: 90000 }, async () => {
   const steerTurn = `[...document.querySelectorAll('#view .turn.user')].find((el) => el.innerText.includes('e2e steer note'))`;
-  await waitFor('the message', `!!${steerTurn}`);
+  const steerId = await waitFor('the message', `${steerTurn}?.dataset.id`);
+  // a reload asked for just before the edit whose answer comes after the edit's (get_conversation calls run side by
+  // side; a turn's end reloads too): what it brings was stored before the edit, and must not take the view back
+  await ev(`(() => {
+    const f = window.fetch;
+    window.__e2eHeld = 1;
+    window.fetch = function (u, o) {
+      const p = f.call(this, u, o);
+      if (!(String(u).endsWith('/get_conversation') && window.__e2eHeld === 1)) return p;
+      window.__e2eHeld = 2;
+      return p.then((r) => new Promise((ok) => setTimeout(() => { ok(r); setTimeout(() => { window.__e2eHeld = 3; window.fetch = f; }, 100); }, 2500)));
+    };
+    import('./js/chat.js').then((m) => m.reload());
+    return true;
+  })()`);
+  await waitFor('the reload to be asked for', `window.__e2eHeld === 2`, 5000);
+  // edited where it is seen (a turn far above the view is parked: drawn again when scrolled to)
+  await ev(`document.querySelector(${S(`#view .turn[data-id="${steerId}"]`)}).scrollIntoView({ block: 'center' })`);
+  await waitFor('the message in view', `!!${steerTurn} && !!__e2e.action(${steerTurn}, __e2e.t('edit'))`);
   await ev(`__e2e.action(${steerTurn}, __e2e.t('edit')).click()`);
   await waitFor('the edit box', `!!document.querySelector('#view .edit-box textarea')`);
   await ev(`(() => { document.querySelector('#view .edit-box textarea').value = 'e2e steer edited'; document.querySelector('#view .edit-box [data-a=save]').click(); })()`);
   await waitFor('the reply to the edit', `__e2e.turns().some((t) => t.text.includes('Next step saw: e2e steer edited.'))`, 30000);
   await idle();
+  await waitFor('the older answer', `window.__e2eHeld === 3`, 10000);
+  assert.ok(await ev(`__e2e.turns().some((t) => t.text.includes('Next step saw: e2e steer edited.'))`), `the edit's branch stays: ${await ev(SEEN)}`);
   const edited = `[...document.querySelectorAll('#view .turn.user')].find((el) => el.innerText.includes('e2e steer edited'))`;
   assert.equal(await ev(`${edited}.querySelector('.branch-nav .count').textContent.replace(/\\s/g, '')`), '2/2', 'a second version of it');
   // the reply to it, again
