@@ -3,6 +3,169 @@
 The release notes of each version; the app shows them when it offers an
 update. Newest first.
 
+## [0.1.14] - 2026-12-09
+
+Claude can start and follow Code sessions of its own, messages reach
+Claude while it works, a live task list, side questions with `/btw`, one
+Plugins page with a skill library, and error cards that say what
+happened.
+
+**Code sessions**
+- Claude can start Code sessions from a Code session, send them messages
+  and list them, on both engines. A started session shows under its
+  parent in the sidebar, as a card in the parent's conversation (with its
+  state, *Open* and *Stop*) and in the parent's Tasks pane. When it ends a
+  turn, the parent gets a note with the start of its last message, and an
+  idle parent goes on with it. Starting one asks through the permission
+  card unless the mode is *Auto mode* or *Bypass permissions*. A started
+  session can start sessions one level deeper at most; at most four
+  sessions of one family work at once, and an idle parent is continued at
+  most four times in a row.
+- Claude can name its session. A name you gave is never replaced, and
+  clearing it hands naming back to Claude.
+- The agent's task list shows above the composer as a live checklist, on
+  both engines: how far it is and what is in progress, opening to the
+  whole list. A finished list folds to "All tasks done". Reloads,
+  restarts and branches show the list as it stood. The task tools no
+  longer add rows to the conversation; the Tasks and Plan panes show the
+  list.
+- A workflow in the Tasks pane shows its name, its agent and token
+  counts, and per phase a folding table of its agents (tokens, time,
+  state, model, and a failed agent's error).
+- `/auto-compact` sets automatic compaction for one session: `on`, `off`,
+  `default`, or a percentage from 10 to 95, after which the app compacts
+  the session once a turn has used that much of the context window, on
+  both engines. With no argument it shows the state and a menu; `/context`
+  and the context meter say when the session has its own setting. Claude
+  Code's own `/autocompact` is hidden in its favour.
+- A session imported from one of Claude Desktop's scratch folders shows
+  no folder line under its title.
+
+**While Claude works**
+- Enter sends your message to the running agent: it shows at once,
+  marked as waiting, until Claude takes it at its next step, or as the
+  next turn if the turn ended first. Shift+Enter queues it, as Enter did
+  before; Alt+Enter is a new line; Ctrl+Alt+Enter forks the conversation,
+  sends the message in the fork and opens it, while the original goes on.
+  With "send with Enter" off: Ctrl/Cmd+Enter sends now and
+  Ctrl/Cmd+Shift+Enter queues. A hint by the box names the keys.
+- The message is queued instead, and the app says why, while a permission
+  card or question waits, during a compaction, and on your Claude account
+  for a message with attachments or with a Claude Code too old for it.
+- `/btw <question>` asks about the conversation so far in a card above
+  the composer, while a reply goes on undisturbed. It uses no tools, and
+  neither the question nor the answer is stored or sent later.
+- The app's own commands are never sent to Claude as text, also while a
+  reply runs or with a file attached: those that change or show something
+  run at once, the others wait as commands.
+
+**Composer and commands**
+- After a reply, the empty composer offers a next message as muted text;
+  Tab (or the right arrow) puts it in the box, and nothing is sent by
+  itself. On your Claude account Claude Code writes the suggestion; with
+  an API key a short request to a fast model does, which uses a little
+  API credit. None after a reply that failed, was stopped, refused or cut
+  off, in incognito chats or near the usage limit. Settings → Features →
+  *Suggest a next message* turns it off.
+- The / menu has Claude Desktop's built-in commands that fit the app.
+  `/rename`, `/branch`, `/copy`, `/export`, `/diff`, `/plan`, `/fast`,
+  `/config`, `/mcp`, `/theme`, `/skills`, `/keybindings`, `/login`,
+  `/logout`, `/resume` and `/artifacts` do what the app already does, on
+  both engines. `/goal`, `/loop`, `/code-review`, `/simplify`,
+  `/security-review`, `/batch`, `/deep-research`, `/debug`, `/insights`,
+  `/output-style`, `/list-agents`, `/reload-skills` and `/reload-plugins`
+  go to Claude Code as typed, and so does `/context` in a Code session on
+  your Claude account. Commands of a newer Claude Code that the app
+  doesn't know are listed with Claude Code's description. A command typed
+  where it can't work says so and keeps your text.
+- *Improve my message* and the pull request draft work on your Claude
+  account too. A rewrite Claude Code cut off is refused instead of
+  replacing your draft.
+
+**Replies**
+- Thinking and tool steps between two pieces of text fold into one muted
+  line that says what was done ("Read 2 files, ran a command") and opens
+  to the steps. A failed step shows on the line, and while a reply
+  streams the line shows the current step. Permission requests, session
+  cards, app frames, notices and files stay outside it.
+- A reply's error card says what happened, per kind of failure, in
+  English and Turkish. On your Claude account a safeguards flag, an
+  expired sign-in or a usage limit is no longer called a network error. A
+  safeguards flag offers a new session or another model and a help link,
+  and the app never retries after one.
+- When your account ran a turn at standard speed, the fast-mode chip and
+  menu say fast mode is unavailable instead of on, until a turn runs fast
+  again or the model changes.
+
+**Plugins and skills**
+- One Plugins page (in the sidebar) lists and manages connectors, MCP
+  servers, desktop extensions and skills: search, a filter by kind,
+  sorting, *Add*, the installed ones with their state and actions, a
+  detail view with the tool permissions, and the bundled catalogs.
+  Logos are the icon the server or entry declares, else the website's
+  icon (fetched from that site and kept for a week), else the initial.
+  Settings → Developer keeps the raw configuration and the logs.
+- A server's tools are in two groups, *Read-only tools* and
+  *Write/delete tools*, each with one control for all of its tools, plus
+  one for the whole server; every tool keeps its own menu. Allowing the
+  writing tools in bulk asks once and says how many will run without
+  asking.
+- The skill library lists 18 Apache-2.0 skills from anthropics/skills,
+  pinned to one commit with every file's size and SHA-256. Nothing is
+  downloaded until you click *Add*; each file is checked against its
+  listed hash, and the usual trust prompt shows what was downloaded
+  before it is installed. Added skills can be updated and removed.
+- Claude can search the library and add a skill, on both engines. It asks
+  through the permission card unless the mode is *Auto mode* or *Bypass
+  permissions*, never adds a skill that isn't listed or one you turned
+  off, and leaves a row with *Remove*. *Claude can add skills from the
+  library* (on by default) turns this off.
+
+**Sessions and search**
+- Delete many chats or sessions at once: *Select* in a row's menu, or
+  Ctrl/Shift-click, in the sidebar, *Show all* and the Archive. One
+  confirmation says how many go and that it can't be undone.
+- Claude's search of past chats (now "past sessions") covers Code
+  sessions too: titles, messages and, for a narrow search, tool calls with
+  their results, with filters for kind, folder, date and archived. It can
+  search the asking session's own full history (from before a compaction,
+  and other branches) and the other sessions of its family of started
+  sessions, and read a part of a session around a hit. Incognito chats
+  are never searched or read. In the conversation the step opens to its
+  hits, each a link to that message.
+
+**Fixed**
+- After you edited a message, the conversation could go back to showing
+  the old message until something else reloaded it.
+- The account menu on the Code tab no longer offers an incognito chat.
+
+**Development**
+- `CONTRIBUTING.md`, a code of conduct, issue forms for bugs and feature
+  requests, and a pull request template. The README has CI, release and
+  license badges.
+
+**Known limits**
+- The installers are unsigned. Windows SmartScreen asks before running
+  them ("More info → Run anyway"), macOS needs right-click → Open (or
+  `xattr -cr`), and the app was not tried by hand on macOS or Linux.
+- There is still no signed update manifest (`latest.json`), so installed
+  apps don't update themselves to this version: Settings → About says no
+  signed update has been published yet. Install it from the release page.
+- A plain `npx tauri build` (or `npm run build`) still needs the updater
+  signing key; use `npm run build:unsigned`.
+- What runs on your Claude account (sessions starting sessions, messages
+  sent while Claude works, `/btw`, `/auto-compact`, suggested messages,
+  the task list, the error kinds, the skill library and past-session
+  search) was tested against a stand-in for Claude Code. Claude Code's
+  own side questions, its taking of messages during a turn and its
+  compaction settings were checked with Claude Code 2.1.326. None of it
+  was tried against live replies yet.
+- Downloading library skills from GitHub and websites' icons was not
+  tried against the real sites.
+- When a conversation is drawn before the sidebar has loaded, a step that
+  sent a message to another session names that session by its id instead
+  of its title.
+
 ## [0.1.13] - 2026-11-26
 
 Smoother streaming, cards for web citations, theme changes without a
