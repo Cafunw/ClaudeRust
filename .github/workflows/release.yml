@@ -1,19 +1,24 @@
 name: Release
 
 # Runs for a tag like v0.2.0 (also when started by hand on one). The release
-# session raises the version in tauri.conf.json and Cargo.toml, builds the
-# Windows installers locally and publishes them with `gh release create`,
-# which pushes the tag; this workflow then adds what that build can't make.
+# session raises the version in tauri.conf.json and Cargo.toml and adds the
+# version's CHANGELOG.md section, waits for CI on that commit, and pushes the tag.
 #
-# With the updater signing key set (signed path):
-#   every platform is built here by Tauri's action with signed updater
-#   bundles and the update manifest (latest.json) that installed apps read;
-#   its Windows installers have the local ones' names and take their place
-#   (the manifest's signatures are of the files built here). A last job checks latest.json
-#   and each file and signature it names are on the release. With no release
-#   for the tag yet, the action makes a draft one; publishing it makes it the
-#   "latest" release, which installed apps then offer as an update.
-# Without the key (unsigned path):
+# With the updater signing key set (signed path, every release from 0.1.15 on):
+#   Windows, macOS (universal) and Linux are built here by Tauri's action,
+#   with an update signature for each updater bundle (the NSIS installer on
+#   Windows, the .app.tar.gz on macOS, the AppImage on Linux) and the update
+#   manifest (latest.json) that installed apps read. The tag has no release
+#   yet, so the action makes a draft one named for the version, with the
+#   version's CHANGELOG.md section as its notes. The last job checks that
+#   latest.json is for this version and has a signed entry per platform, and
+#   verifies each entry's signature against the public key in
+#   tauri.conf.json for the file it names (dev/verify_update_signatures.py,
+#   the updater's own checks); the run fails if one doesn't. Then a person
+#   publishes the draft as the latest release, which installed copies from
+#   0.1.15 on offer as an update. (The installers aren't Authenticode-signed
+#   or notarised; only the update signatures are made here.)
+# Without the key (unsigned path, 0.1.14 and earlier):
 #   macOS (universal) and Linux installers are built unsigned, without
 #   updater bundles, and attached to the tag's existing release; Windows is
 #   not built (the release session uploads the installers it built and
@@ -25,9 +30,9 @@ name: Release
 #   Settings → Environments → New environment "release"
 #     Deployment branches and tags: Selected → add the tag rule "v*"
 #     (optional) Required reviewers: you, to approve each release run
-#     Environment secrets:
-#       TAURI_SIGNING_PRIVATE_KEY           the updater signing key (file contents)
-#       TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#     Environment secret:
+#       TAURI_SIGNING_PRIVATE_KEY  the updater signing key (file contents)
+#   The key has no password: the build step passes an empty one (see there).
 # No build cache, and no third-party action except Tauri's own.
 on:
   push:
@@ -110,6 +115,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           notes=$(awk -v v="$version" '/^## / { if (found) exit; if (index($0, "[" v "]")) { found = 1; next } } found { print }' CHANGELOG.md)
           [ -n "$notes" ] || notes="See CHANGELOG.md."
           {
@@ -122,10 +128,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # the key has no password: present and empty, so the signer never asks for one
+          # (a key with a password would take it from a secret here instead)
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: "ClaudeRust ${{ github.ref_name }}"
+          releaseName: "ClaudeRust ${{ steps.notes.outputs.version }}"
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
@@ -168,13 +176,15 @@ jobs:
             for f in "${files[@]}"; do echo "- \`${f##*/}\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # signed: the manifest installed apps read is on the release, with a signed
-  # entry per platform whose file and signature are there too
+  # signed: the manifest installed apps read is on the release, for this
+  # version, with an entry per platform whose file and signature are there
+  # too, and each signature verifies against the app's public key
   verify:
     needs: [plan, build]
     if: needs.plan.outputs.signed == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Check latest.json and its signatures are on the release
         shell: bash
         env:
@@ -183,6 +193,11 @@ jobs:
           tag="$GITHUB_REF_NAME"
           if ! gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir manifest; then
             echo "::error::The $tag release has no latest.json."
+            exit 1
+          fi
+          version=$(jq -r '.version // ""' manifest/latest.json)
+          if [ "${version#v}" != "${tag#v}" ]; then
+            echo "::error::latest.json on $tag announces version '$version'."
             exit 1
           fi
           assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
@@ -205,3 +220,22 @@ jobs:
           done
           [ "$ok" = 1 ] || exit 1
           echo "latest.json on $tag has a signed entry for every platform, and each file and signature it names is on the release." >> "$GITHUB_STEP_SUMMARY"
+      # what the updater itself checks before it installs: the self-test first,
+      # so a checker that passes everything (or nothing) fails the run
+      - name: Verify each signature against the app's public key
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          python3 dev/verify_update_signatures.py --self-test
+          mkdir -p files
+          for name in $(jq -r '.platforms[].url' manifest/latest.json | sed 's#.*/##' | sort -u); do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir files
+          done
+          python3 dev/verify_update_signatures.py src-tauri/tauri.conf.json manifest/latest.json files \
+            windows-x86_64 darwin-aarch64 darwin-x86_64 linux-x86_64 | tee verified.txt
+          {
+            echo "Each signature in latest.json verifies against the public key in tauri.conf.json:"
+            sed 's/^/- /' verified.txt
+          } >> "$GITHUB_STEP_SUMMARY"
