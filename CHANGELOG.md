@@ -3,6 +3,41 @@
 The release notes of each version; the app shows them when it offers an
 update. Newest first.
 
+## [0.1.15] - 2026-12-11
+
+ClaudeRust now updates itself. Copies of 0.1.14 and earlier have to
+install this version by hand once.
+
+**Updates**
+- From this version on, every release has an update manifest and update
+  signatures made with the project's new updater key, and installed
+  copies find, download and install new versions themselves (Settings →
+  About → Updates). Before installing, the app checks each download's
+  signature against the public key built into it.
+- Copies of 0.1.14 and earlier carry the public key of an earlier key.
+  They show 0.1.15 as an update but can't install it ("Couldn't install
+  the update"): download the installer for your system from the release
+  page and install it over your copy once.
+- The Windows installers are now built by the release workflow on
+  GitHub, like the macOS and Linux ones.
+
+**Development**
+- The release workflow's last job checks every signature in the update
+  manifest against the app's public key for the file it names, the way
+  the updater does, and fails the release run if one doesn't match.
+
+**Known limits**
+- The installers are still not signed with an Authenticode certificate
+  (Windows SmartScreen asks: "More info → Run anyway") or notarised by
+  Apple (macOS: right-click → Open, or `xattr -cr`); the update
+  signatures are the project's own.
+- A copy updating itself can only be seen once a release after 0.1.15
+  is published. This release's signatures were verified by the release
+  workflow, not by an update of an installed copy.
+- The app was not tried by hand on macOS or Linux.
+- A plain `npx tauri build` (or `npm run build`) still needs the updater
+  signing key; use `npm run build:unsigned`.
+
 ## [0.1.14] - 2026-12-09
 
 Claude can start and follow Code sessions of its own, messages reach
