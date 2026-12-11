@@ -30,11 +30,25 @@ npm run build:unsigned   # installers in target/release/bundle, no signing key
 
 `npm run build` (plain `npx tauri build`) also makes the update files the
 in-app updater downloads (`createUpdaterArtifacts` in `tauri.conf.json`), which
-must be signed, so it stops without `TAURI_SIGNING_PRIVATE_KEY` (and
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Only the Release workflow has that key;
-the *Build installers* workflow builds unsigned like `build:unsigned`, and so
-does the Release workflow when the key isn't set (macOS and Linux only, with no
+must be signed, so it stops without `TAURI_SIGNING_PRIVATE_KEY` (the
+project's key has no password). Only the Release workflow has that key; the
+*Build installers* workflow builds unsigned like `build:unsigned`, and so does
+the Release workflow when the key isn't set (macOS and Linux only, with no
 `latest.json`; see the top of `release.yml`).
+
+## Update signatures
+
+`verify_update_signatures.py` checks a release's `latest.json` the way the
+in-app updater does: each platform's signature against the public key in
+`tauri.conf.json`, for the file its url names. The Release workflow's last job
+runs it on the files it downloads from the draft release:
+
+```bash
+python3 dev/verify_update_signatures.py --self-test
+python3 dev/verify_update_signatures.py src-tauri/tauri.conf.json latest.json <folder with the files> windows-x86_64 darwin-aarch64 darwin-x86_64 linux-x86_64
+```
+
+It needs Python 3 and the `openssl` command (OpenSSL 3).
 
 ## Run the app against a local mock of the Claude API
 

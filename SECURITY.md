@@ -14,9 +14,14 @@ and credit in the release notes if you'd like.
 
 ## Supported versions
 
-Only the latest release gets fixes. The app updates itself from GitHub
-Releases (Settings → About → Updates); every update is signed, and the app
-refuses one whose signature doesn't match the key built into it.
+Only the latest release gets fixes. From 0.1.15 on, the app updates itself
+from GitHub Releases (Settings → About → Updates): every update is signed
+with the project's updater key, and the app refuses one whose signature
+doesn't match the public key built into it. Copies of 0.1.14 and earlier
+carry an earlier key and can't install those updates: install 0.1.15 by hand
+once. The installers themselves aren't signed with an Authenticode
+certificate or notarised by Apple; the update signature is what the app
+checks.
 
 ## Scope notes
 

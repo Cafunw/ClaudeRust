@@ -55,7 +55,7 @@ fn current_version(app: &AppHandle) -> String {
 
 /// What a check found, and whether the latest release has no signed
 /// manifest for this system: one published without the signing key
-/// (release.yml's unsigned path) has no `latest.json`, which is no update
+/// (release.yml's unsigned path, as 0.1.14 and earlier were) has no `latest.json`, which is no update
 /// to offer rather than a failure. (The plugin says the same of any endpoint
 /// that refuses the request, a 404 among them.)
 fn outcome<T>(r: Result<Option<T>, tauri_plugin_updater::Error>) -> AppResult<(Option<T>, bool)> {
@@ -211,6 +211,14 @@ mod tests {
         let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let up = &conf["plugins"]["updater"];
         assert!(up["pubkey"].as_str().is_some_and(|k| k.len() > 50), "public key set");
+        // base64 of minisign's public key file, whose last line is base64 of "Ed", the key id and the Ed25519 key:
+        // a damaged key would make every update fail its signature check
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let file = String::from_utf8(b64.decode(up["pubkey"].as_str().unwrap()).unwrap()).unwrap();
+        assert!(file.starts_with("untrusted comment: minisign public key"), "{file}");
+        let key = b64.decode(file.trim().lines().last().unwrap()).unwrap();
+        assert!(key.len() == 42 && key.starts_with(b"Ed"), "a minisign Ed25519 public key");
         let eps = up["endpoints"].as_array().unwrap();
         assert!(!eps.is_empty() && eps.iter().all(|e| e.as_str().is_some_and(|u| u.starts_with("https://"))));
         assert_eq!(conf["bundle"]["createUpdaterArtifacts"], true);
