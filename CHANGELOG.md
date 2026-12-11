@@ -21,6 +21,13 @@ install this version by hand once.
 - The Windows installers are now built by the release workflow on
   GitHub, like the macOS and Linux ones.
 
+**Fixed**
+- The list of changed files shown before rewinding a code session could
+  leave out a file edited in the same second as the last checkpoint, if
+  the edit kept the file's size. It now compares every file's content.
+  The Changes pane could miss such an edit the same way while there were
+  new files in the folder.
+
 **Development**
 - The release workflow's last job checks every signature in the update
   manifest against the app's public key for the file it names, the way

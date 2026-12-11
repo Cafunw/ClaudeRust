@@ -456,6 +456,16 @@ pub async fn diff_including_new(root: &Path, args: &[&str]) -> AppResult<String>
         let index = root.join(index.trim_end_matches(['\r', '\n']));
         if index.is_file() {
             std::fs::copy(&index, &tmp_index)?;
+            // git compares by content the entries no older than the index file; a copy with a newer mtime (what
+            // std::fs::copy makes on Linux and macOS) would hide a same-size edit made in the second the real
+            // index was written. With the real index's mtime the copy is exactly as trusted as the real index
+            let same_age = || -> std::io::Result<()> {
+                std::fs::File::options().write(true).open(&tmp_index)?.set_modified(std::fs::metadata(&index)?.modified()?)
+            };
+            if let Err(e) = same_age() {
+                let _ = std::fs::remove_file(&tmp_index);
+                return Err(e.into());
+            }
         }
     }
     let env: Vec<(&str, &str)> = if untracked.is_empty() { vec![] } else { vec![("GIT_INDEX_FILE", tmp_s.as_str())] };
@@ -689,6 +699,29 @@ mod tests {
         run(&["config", "user.name", "t"]);
         run(&["config", "user.email", "t@t"]);
         (d, run)
+    }
+
+    /// With an untracked file the diff goes through a copy of the index. A same-size edit made in the same
+    /// second as the index was written is only seen by comparing content, which git does when the index is
+    /// no older than the file: the copy must keep that age. Set on purpose here, so the clock doesn't matter.
+    #[tokio::test]
+    async fn an_edit_in_the_second_the_index_was_written_shows_next_to_new_files() {
+        let (d, run) = test_repo("racy");
+        run(&["config", "core.trustctime", "false"]);
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(978_307_200);
+        let stamp = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+        let file = d.join("a.txt");
+        std::fs::write(&file, "v1\n").unwrap();
+        stamp(&file);
+        run(&["add", "a.txt"]);
+        run(&["commit", "-q", "-m", "init"]);
+        std::fs::write(&file, "v2\n").unwrap();
+        stamp(&file);
+        stamp(&d.join(".git").join("index"));
+        std::fs::write(d.join("new.txt"), "n\n").unwrap();
+        let diff = diff_including_new(&d, &["--no-color"]).await.unwrap();
+        assert!(diff.contains("+++ b/a.txt") && diff.contains("+v2") && diff.contains("+++ b/new.txt"), "{diff}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]

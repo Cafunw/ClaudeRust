@@ -142,20 +142,25 @@ impl Shadow {
         Ok(before)
     }
 
-    /// Files that differ between a snapshot and the current files. Uses a
-    /// copy of the index, so the shadow repository's own is left alone.
+    /// Files that differ between a snapshot and the current files, by
+    /// content. A throwaway index is filled from the snapshot's tree, so the
+    /// shadow repository's own is left alone, and it holds no stat data: git
+    /// can't take any file as unchanged from its size and timestamps, so it
+    /// reads every file. (A copy of the real index did let it: the copy is
+    /// newer than its entries, which turns off git's recheck of entries
+    /// written in the same second as the index, and a same-size edit made
+    /// in that second went unseen.)
     pub fn changed_since(&self, id: &str) -> AppResult<Vec<String>> {
         let lock = self.lock();
         let _held = lock.lock();
         self.ensure()?;
         let index = self.git_dir.join(format!("index-changed-{}", &crate::util::new_id()[..8]));
-        let real = self.git_dir.join("index");
-        if real.is_file() {
-            std::fs::copy(&real, &index)?;
-        }
         let out = self
-            .git_env(&["add", "-A", "--ignore-errors", "."], Some(&index))
-            .or_else(|_| self.git_env(&["add", "-A", "."], Some(&index)))
+            .git_env(&["read-tree", id], Some(&index))
+            .and_then(|_| {
+                self.git_env(&["add", "-A", "--ignore-errors", "."], Some(&index))
+                    .or_else(|_| self.git_env(&["add", "-A", "."], Some(&index)))
+            })
             .and_then(|_| self.git_env(&["diff", "--cached", "--name-only", id], Some(&index)));
         let _ = std::fs::remove_file(&index);
         Ok(out?.lines().filter(|l| !l.is_empty()).map(String::from).collect())
@@ -236,6 +241,41 @@ mod tests {
         let s = Shadow::new(&data, &work);
         assert_eq!(s.changed_since(&first).unwrap(), ["f0.txt"]);
         assert!(s.git(&["diff", "--cached", "--name-only"]).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A same-size edit made in the same second as an index was written leaves git nothing in the file's
+    /// stat data to see it by. Made on purpose here (the old timestamp set back after the edit, ctime left
+    /// out of the comparison), so the test doesn't depend on the clock.
+    #[test]
+    fn an_edit_that_leaves_size_and_timestamp_alone_is_still_seen() {
+        if which::which("git").is_err() {
+            return;
+        }
+        let work = std::env::temp_dir().join(format!("cr-cpr-{}", crate::util::new_id()));
+        let data = std::env::temp_dir().join(format!("cr-cprdata-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&work).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(978_307_200);
+        let stamp = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+        let file = work.join("a.rs");
+        std::fs::write(&file, "v1\n").unwrap();
+        stamp(&file);
+        let s = Shadow::new(&data, &work);
+        s.ensure().unwrap();
+        // a later ctime would give the edit away (on Linux and macOS, once a second has passed)
+        s.git(&["config", "core.trustctime", "false"]).unwrap();
+        let c1 = s.snapshot("turn 1").unwrap();
+        std::fs::write(&file, "v2\n").unwrap();
+        stamp(&file);
+        assert_eq!(s.changed_since(&c1).unwrap(), ["a.rs"], "the rewind menu lists the edit");
+        // the shadow index as if written in that same second: git's racy-entry check then compares by
+        // content, so the snapshot a rewind takes first records the edit, and the rewind undoes it
+        stamp(&s.git_dir.join("index"));
+        let undo = s.restore(&c1).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1\n");
+        s.restore(&undo).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2\n");
         let _ = std::fs::remove_dir_all(&work);
         let _ = std::fs::remove_dir_all(&data);
     }
